@@ -35,6 +35,9 @@ public static class AssetsFileReader
             throw new InvalidDataException($"{path}: ожидался JSON-объект на верхнем уровне.");
 
         var result = new AssetsFile(Path.GetFullPath(path));
+        if (root.TryGetProperty("logs", out var logs) && logs.ValueKind == JsonValueKind.Array)
+            result.HasRestoreErrors = logs.EnumerateArray().Any(log => log.ValueKind == JsonValueKind.Object &&
+                string.Equals(GetString(log, "level"), "Error", StringComparison.OrdinalIgnoreCase));
 
         if (root.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.Number)
             result.FormatVersion = ver.GetInt32();
@@ -91,6 +94,8 @@ public static class AssetsFileReader
         foreach (var fw in frameworks.EnumerateObject())
         {
             var pf = new ProjectFramework(fw.Name, Tfm.Parse(fw.Name));
+            if (restoreProjectRefs.TryGetValue(fw.Name, out var references))
+                pf.ProjectReferencePaths.AddRange(references);
 
             if (fw.Value.ValueKind != JsonValueKind.Object)
             {

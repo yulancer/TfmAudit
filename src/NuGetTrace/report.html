@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Пути зависимостей NuGet</title>
+<style>
+:root{color-scheme:light dark;--bg:#f1f5fa;--card:white;--ink:#17263d;--sub:#50647e;--line:#d6e0ed;--teal:#006959;--mint:#d4f7ed;--blue:#284eac;--ice:#e7efff;--warn:#99460b}
+@media(prefers-color-scheme:dark){
+:root{--bg:#0e1725;--card:#192639;--ink:#edf5ff;--sub:#afc2d9;--line:#344763;--teal:#82efce;--mint:#143e40;--blue:#afcaff;--ice:#263e63;--warn:#ffba76}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+main{width:min(1120px,94%);margin:32px auto}
+header{background:linear-gradient(115deg,#112444,#163965 75%,#115464);color:white;border-radius:20px;padding:26px 30px}
+.brand{font-size:12px;font-weight:700;letter-spacing:2px;color:#7aebd2}
+h1{font-size:clamp(24px,4vw,38px);margin:10px 0 0;letter-spacing:-.03em}
+#solution{color:#c3d6ef}
+#stats,#versions,.bar,.chain,.heading{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#stats{margin-top:22px;gap:12px 36px}
+#stats span{color:#d2e0f2;font-size:14px}
+#stats b{font-size:23px;margin-left:8px;color:white}
+#versions{margin-top:14px}
+#versions button{background:#ffffff10;color:white;border:1px solid #ffffff50;padding:5px 12px;font-size:14px}
+#versions button:hover,#versions button[aria-pressed=true]{background:#98efda;color:#112444}
+#versions b{border-left:1px solid #9faec2;padding-left:9px;margin-left:9px}
+.bar{margin:24px 0 12px}
+input,select,button,article,details{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;max-width:100%}
+input{flex:1;min-width:min(100%,230px)}
+button,summary,select{cursor:pointer}
+button{color:var(--blue);font-weight:600}
+button:hover,select:hover{border-color:var(--blue)}
+article,details{margin:12px 0;padding:16px 21px;border-radius:15px}
+summary,h2{font-size:17px;font-weight:650;margin:0}
+small,#count,footer{color:var(--sub);font-size:13px}
+section{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.heading{font-weight:600}
+.chip,.node{font-size:14px;max-width:100%;border-radius:7px;padding:5px 10px;background:var(--bg)}
+.node{border:1px solid var(--line)}
+.project{color:var(--blue);background:var(--ice)}
+.hit{color:var(--teal);background:var(--mint);font-weight:650}
+.chain{gap:7px;margin:12px 0 5px}
+.arrow{color:var(--sub)}
+.warn{color:var(--warn)}
+footer{margin-top:24px}
+@media(max-width:600px){main{margin:12px auto}header,article,details{padding:16px}.bar>*{width:100%}.bar input{flex-basis:100%}}
+</style>
+<main>
+<header>
+<div class="brand">NUGET TRACE　 /　 ЗАВИСИМОСТИ</div>
+<h1 id="package"></h1><div id="solution"></div><div id="stats"></div><div id="versions"></div>
+</header>
+<div id="errors" class="warn"></div>
+<div class="bar">
+<input type="search" id="search" aria-label="Поиск" placeholder="Проект или зависимость">
+<select id="version" aria-label="Версия"><option value="">Все версии</option></select>
+<select id="target" aria-label="Платформа"><option value="">Все платформы</option></select>
+<button id="reset">Сбросить</button>
+</div>
+<div id="count" aria-live="polite"></div>
+<div id="cards"></div>
+<div id="absent"></div>
+<footer>Версии выбраны NuGet при восстановлении. Синим отмечены ссылки на проекты, зелёным — искомый пакет. Наличие пакета само по себе не подтверждает уязвимость.</footer>
+</main>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId('data').textContent);
+function add(parent, tag, text='', style='') {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    element.className = style;
+    parent.append(element);
+    return element;
+}
+document.title = data.package + ' · ' + data.solution;
+byId('package').textContent = data.package;
+byId('solution').textContent = data.solution + (data.offline ? ' · Готовые данные без восстановления' : ' · После восстановления');
+const matches = data.results.flatMap(project => project.matches);
+const versions = new Map();
+for (const project of data.results) {
+    for (const version of new Set(project.matches.map(match => match.version)))
+        versions.set(version,(versions.get(version) || 0) + 1);
+}
+function stat(value, label) {
+    const box = add(byId('stats'),'span',label);
+    add(box,'b',value);
+}
+stat(data.results.length + ' / ' + (data.results.length + data.errors.length),'Проверено проектов');
+stat(data.found,'С пакетом');
+stat(versions.size,'Разных версий');
+function list(id, title, rows) {
+    if (!rows.length) return;
+    const block = add(byId(id),'details');
+    block.open = id === 'errors';
+    add(block,'summary',title + ' · ' + rows.length);
+    for (const row of rows) add(block,'div',row);
+}
+list('errors','Не удалось проверить',data.errors);
+list('absent','Пакет не найден в проектах',data.results.filter(p => !p.matches.length)
+    .map(p => p.name + ' · ' + p.targets.join(', ')));
+for (const [version,count] of versions) {
+    const select = byId('version');
+    add(select,'option',version);
+    const button = add(byId('versions'),'button',version);
+    button.value = version;
+    button.title = 'Проектов с этой версией — ' + count;
+    add(button,'b',count);
+    button.onclick = () => {
+        select.value = select.value === version ? '' : version;
+        render();
+    };
+}
+for (const target of new Set(matches.map(m => m.target))) add(byId('target'),'option',target);
+
+// Перечисляем пути по запросу, чтобы граф с общими ветвями не раздувал отчёт.
+function* paths(nodes, id, destination, query, allowed, path=[]) {
+    const node = nodes.get(id);
+    if (path.includes(node)) return;
+    if (query && !allowed.has(id)) return;
+    if (query && id.toLowerCase().includes(query)) query = '';
+    const next = [...path,node];
+    if (id === destination) yield next;
+    else for (const child of node.children) yield* paths(nodes,child,destination,query,allowed,next);
+}
+function ancestors(nodes, query) {
+    const allowed = new Set();
+    const parents = new Map(nodes.map(node => [node.id,[]]));
+    for (const node of nodes) {
+        if (node.id.toLowerCase().includes(query)) allowed.add(node.id);
+        for (const child of node.children) parents.get(child).push(node.id);
+    }
+    for (const id of allowed) for (const parent of parents.get(id)) allowed.add(parent);
+    return allowed;
+}
+function showRoot(section, match, nodes, root, query, allowed) {
+    const iterator = paths(nodes,root,match.id,query,allowed);
+    const group = add(section,'div');
+    const more = add(section,'button','Ещё цепочки через ' + root);
+    let pending = iterator.next().value;
+    function page() {
+        for (let i=0; pending && i<4; i++) {
+            const line = add(group,'div','','chain');
+            for (const node of pending) {
+                if (line.childElementCount) add(line,'span','→','arrow');
+                add(line,'span',node.id + ' ' + node.version,
+                    'node ' + (node.id === match.id ? 'hit' : node.project ? 'project' : ''));
+            }
+            pending = iterator.next().value;
+        }
+        more.hidden = !pending;
+    }
+    more.onclick = page;
+    page();
+    return group.childElementCount > 0;
+}
+function render() {
+    const cards = byId('cards');
+    cards.replaceChildren();
+    const query = byId('search').value.trim().toLowerCase();
+    const version = byId('version').value, target = byId('target').value;
+    for (const button of byId('versions').children)
+        button.setAttribute('aria-pressed',String(button.value === version));
+    for (const project of data.results) {
+        const card = document.createElement('article');
+        add(card,'h2',project.name);
+        const filter = project.name.toLowerCase().includes(query) ? '' : query;
+        for (const match of project.matches) {
+            if ((version && match.version !== version) || (target && match.target !== target)) continue;
+            if (!match.nodes.some(n => n.id.toLowerCase().includes(filter))) continue;
+            const section = add(card,'section');
+            const heading = add(section,'div','','heading');
+            add(heading,'span',match.target,'chip');
+            add(heading,'span',match.version,'chip hit');
+            const direct = match.roots.includes(match.id);
+            const nodes = new Map(match.nodes.map(node => [node.id,node]));
+            if (match.roots.length) {
+                add(heading,'small',direct ? (match.roots.length > 1 ? 'Прямая и транзитивная' : 'Прямая') : 'Транзитивная');
+                let visible = false;
+                const allowed = filter ? ancestors(match.nodes,filter) : null;
+                for (const root of match.roots) {
+                    if (showRoot(section,match,nodes,root,filter,allowed)) visible = true;
+                }
+                if (!visible) section.remove();
+            } else add(section,'p','Пакет найден, но прямую зависимость установить не удалось.','warn');
+        }
+        if (card.querySelector('section')) cards.append(card);
+    }
+    byId('count').textContent = data.found ? 'Показано проектов с пакетом — ' + cards.childElementCount + ' из ' + data.found
+        : data.results.length ? 'Пакет не найден в проверенных проектах.' : 'Нет проверенных проектов.';
+}
+for (const id of ['search','version','target']) byId(id).oninput = render;
+byId('reset').onclick = () => {
+    for (const id of ['search','version','target']) byId(id).value = '';
+    render();
+};
+render();
+</script>
+</html>

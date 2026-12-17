@@ -131,6 +131,8 @@ public sealed class AssetsFile
 
     public int FormatVersion { get; set; }
 
+    public bool HasRestoreErrors { get; set; }
+
     public string? ProjectName { get; set; }
 
     public string? ProjectFilePath { get; set; }

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>nuget-trace</AssemblyName>
+    <RollForward>LatestMajor</RollForward>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../TfmAudit/Model/*.cs" Link="Model/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="report.html" LogicalName="NuGetTrace.report.html" />
+  </ItemGroup>
+</Project>
