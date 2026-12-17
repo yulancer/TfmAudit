@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../TfmAudit/Model/*.cs" Link="Model/%(Filename)%(Extension)" />
+    <Compile Include="../TfmAudit/NuGet/NuGetVersion.cs" Link="NuGet/NuGetVersion.cs" />
     <EmbeddedResource Include="report.html" LogicalName="NuGetTrace.report.html" />
   </ItemGroup>
 </Project>

@@ -40,25 +40,43 @@ section{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .chain{gap:7px;margin:12px 0 5px}
 .arrow{color:var(--sub)}
 .warn{color:var(--warn)}
+.below,.unknown{color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--card))}
+#plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin:12px 0}
+.panel{padding:16px;background:var(--card);border-radius:12px;border-top:4px solid var(--blue)}
+.Rbp{border-color:#14a995}
+.Psb{border-color:#698afa}
+.external{border-color:#98a6ba}
+.self{border-color:#e39a4e}
+.task{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.task small,.task a{display:block}
+a{color:var(--blue)}
+.category{margin-top:24px;border-left-width:4px;border-left-style:solid;padding-left:10px}
+#planTitle:not(:empty){margin-top:14px}
+.node.Rbp,.node.Psb{border-width:2px}
+.owner{font-weight:650;text-decoration:underline;text-underline-offset:3px}
+#goal{color:#91f5dd;font-weight:600;margin-top:8px}
 footer{margin-top:24px}
 @media(max-width:600px){main{margin:12px auto}header,article,details{padding:16px}.bar>*{width:100%}.bar input{flex-basis:100%}}
 </style>
 <main>
 <header>
 <div class="brand">NUGET TRACE　 /　 ЗАВИСИМОСТИ</div>
-<h1 id="package"></h1><div id="solution"></div><div id="stats"></div><div id="versions"></div>
+<h1 id="package"></h1><div id="solution"></div><div id="goal"></div><div id="stats"></div><div id="versions"></div>
 </header>
 <div id="errors" class="warn"></div>
 <div class="bar">
 <input type="search" id="search" aria-label="Поиск" placeholder="Проект или зависимость">
 <select id="version" aria-label="Версия"><option value="">Все версии</option></select>
 <select id="target" aria-label="Платформа"><option value="">Все платформы</option></select>
+<label id="only"><input type="checkbox" id="below" style="min-width:auto"> Ниже цели</label>
 <button id="reset">Сбросить</button>
 </div>
 <div id="count" aria-live="polite"></div>
+<div id="planTitle"></div>
+<div id="plan"></div>
 <div id="cards"></div>
 <div id="absent"></div>
-<footer>Версии выбраны NuGet при восстановлении. Синим отмечены ссылки на проекты, зелёным — искомый пакет. Наличие пакета само по себе не подтверждает уязвимость.</footer>
+<footer>Версии выбраны NuGet при восстановлении. Подчёркнут ближайший внутренний компонент или прямая ссылка проекта. После изменения проверьте граф повторно. Наличие пакета само по себе не подтверждает уязвимость.</footer>
 </main>
 <script id="data" type="application/json">/*DATA*/</script>
 <script>
@@ -88,6 +106,48 @@ function stat(value, label) {
 stat(data.results.length + ' / ' + (data.results.length + data.errors.length),'Проверено проектов');
 stat(data.found,'С пакетом');
 stat(versions.size,'Разных версий');
+byId('only').hidden = !data.goal;
+if (data.goal) {
+    byId('goal').textContent = 'Целевая версия ≥ ' + data.goal;
+    stat(data.results.filter(p => p.matches.some(m => m.status === 'below')).length,'Ниже цели');
+}
+const groups = {Rbp:'Отдел · Rbp.*', Psb:'Банк · Psb.*', external:'Сторонние проекты'};
+const headings = {self:'В самом проекте', Rbp:'В компоненте отдела · Rbp.*',
+    Psb:'В компоненте банка · Psb.*', external:'Сторонняя зависимость'};
+const statuses = {below:'Обновить до ' + data.goal, equal:'Целевая версия', above:'Выше цели',
+    unknown:'Версия не распознана'};
+
+function renderPlan(rows) {
+    const plan = byId('plan'), title = byId('planTitle');
+    plan.replaceChildren();
+    title.replaceChildren();
+    if (!rows.length) return;
+    add(title,'h2',data.goal ? 'Где проверить обновление до ' + data.goal : 'Где подключена зависимость');
+    add(title,'small','Для каждой ветви показан ближайший к пакету компонент Rbp или Psb. Если таких нет, проверьте ссылку в самом проекте.');
+    for (const [group,label] of Object.entries(headings)) {
+        const tasks = new Map();
+        for (const {action,card,project} of rows) {
+            if (action.group !== group) continue;
+            const key = JSON.stringify(action);
+            if (!tasks.has(key)) tasks.set(key,{action,projects:new Map()});
+            tasks.get(key).projects.set(card.id,project.name);
+        }
+        if (!tasks.size) continue;
+        const panel = add(plan,'div','','panel ' + group);
+        add(panel,'strong',label);
+        for (const {action,projects} of tasks.values()) {
+            const task = add(panel,'div','','task');
+            if (action.owner) add(task,'b',action.owner + ' ' + action.version);
+            const direct = action.dependency.toLowerCase() === data.package.toLowerCase();
+            const instruction = !data.goal ? 'Ссылка на ' : direct ? 'Обновить ' : 'Проверить обновление ';
+            add(task,'div',instruction + action.dependency + (data.goal && direct ? ' до ' + data.goal : ''));
+            add(task,'small',action.owner ? 'Затронутые проекты' : 'Изменить ссылку в проекте');
+            const links = projects.size > 5 ? add(task,'details') : task;
+            if (links !== task) add(links,'summary','Проектов — ' + projects.size);
+            for (const [id,name] of projects) add(links,'a',name).href = '#' + id;
+        }
+    }
+}
 function list(id, title, rows) {
     if (!rows.length) return;
     const block = add(byId(id),'details');
@@ -132,6 +192,24 @@ function ancestors(nodes, query) {
     for (const id of allowed) for (const parent of parents.get(id)) allowed.add(parent);
     return allowed;
 }
+// Поиск может совпасть до места изменения ссылки или после него. Во втором
+// случае учитываем только хвост пути без других внутренних компонентов.
+function filteredActions(match, nodes, query) {
+    if (!query || match.id.toLowerCase().includes(query)) return match.actions;
+    const downstream = new Set(), upstream = new Set();
+    const parents = new Map(match.nodes.map(node => [node.id,[]]));
+    for (const node of match.nodes) {
+        if (node.id.toLowerCase().includes(query)) {
+            downstream.add(node.id);
+            if (node.group === 'external') upstream.add(node.id);
+        }
+        if (node.group === 'external')
+            for (const child of node.children) parents.get(child).push(node.id);
+    }
+    for (const id of downstream) for (const child of nodes.get(id).children) downstream.add(child);
+    for (const id of upstream) for (const parent of parents.get(id)) upstream.add(parent);
+    return match.actions.filter(action => downstream.has(action.owner) || upstream.has(action.dependency));
+}
 function showRoot(section, match, nodes, root, query, allowed) {
     const iterator = paths(nodes,root,match.id,query,allowed);
     const group = add(section,'div');
@@ -140,10 +218,12 @@ function showRoot(section, match, nodes, root, query, allowed) {
     function page() {
         for (let i=0; pending && i<4; i++) {
             const line = add(group,'div','','chain');
+            const owner = pending.slice(0,-1).reverse().find(node => node.group !== 'external') || pending[0];
             for (const node of pending) {
                 if (line.childElementCount) add(line,'span','→','arrow');
                 add(line,'span',node.id + ' ' + node.version,
-                    'node ' + (node.id === match.id ? 'hit' : node.project ? 'project' : ''));
+                    'node ' + (node.id === match.id ? 'hit ' + match.status : node.group + (node.project ? ' project' : ''))
+                    + (node === owner ? ' owner' : ''));
             }
             pending = iterator.next().value;
         }
@@ -156,21 +236,26 @@ function showRoot(section, match, nodes, root, query, allowed) {
 function render() {
     const cards = byId('cards');
     cards.replaceChildren();
+    const rows = [], sections = new Map();
+    let shown = 0;
     const query = byId('search').value.trim().toLowerCase();
     const version = byId('version').value, target = byId('target').value;
     for (const button of byId('versions').children)
         button.setAttribute('aria-pressed',String(button.value === version));
-    for (const project of data.results) {
+    for (const [index,project] of data.results.entries()) {
         const card = document.createElement('article');
+        card.id = 'project-' + index;
         add(card,'h2',project.name);
         const filter = project.name.toLowerCase().includes(query) ? '' : query;
         for (const match of project.matches) {
+            if (byId('below').checked && match.status !== 'below') continue;
             if ((version && match.version !== version) || (target && match.target !== target)) continue;
             if (!match.nodes.some(n => n.id.toLowerCase().includes(filter))) continue;
             const section = add(card,'section');
             const heading = add(section,'div','','heading');
             add(heading,'span',match.target,'chip');
-            add(heading,'span',match.version,'chip hit');
+            add(heading,'span',match.version,'chip hit ' + match.status);
+            if (data.goal) add(heading,'span',statuses[match.status],'chip ' + match.status);
             const direct = match.roots.includes(match.id);
             const nodes = new Map(match.nodes.map(node => [node.id,node]));
             if (match.roots.length) {
@@ -180,16 +265,29 @@ function render() {
                 for (const root of match.roots) {
                     if (showRoot(section,match,nodes,root,filter,allowed)) visible = true;
                 }
-                if (!visible) section.remove();
+                if (!visible) { section.remove(); continue; }
+                if (!data.goal || match.status === 'below')
+                    for (const action of filteredActions(match,nodes,filter)) rows.push({action,card,project});
             } else add(section,'p','Пакет найден, но прямую зависимость установить не удалось.','warn');
         }
-        if (card.querySelector('section')) cards.append(card);
+        if (!card.querySelector('section')) continue;
+        if (!sections.has(project.group)) sections.set(project.group,[]);
+        sections.get(project.group).push(card);
+        shown++;
     }
-    byId('count').textContent = data.found ? 'Показано проектов с пакетом — ' + cards.childElementCount + ' из ' + data.found
+    renderPlan(rows);
+    for (const [group,label] of Object.entries(groups)) {
+        const items = sections.get(group);
+        if (!items) continue;
+        add(cards,'h2',label + ' · ' + items.length,'category ' + group);
+        cards.append(...items);
+    }
+    byId('count').textContent = data.found ? 'Показано проектов с пакетом — ' + shown + ' из ' + data.found
         : data.results.length ? 'Пакет не найден в проверенных проектах.' : 'Нет проверенных проектов.';
 }
-for (const id of ['search','version','target']) byId(id).oninput = render;
+for (const id of ['search','version','target','below']) byId(id).oninput = render;
 byId('reset').onclick = () => {
+    byId('below').checked = false;
     for (const id of ['search','version','target']) byId(id).value = '';
     render();
 };

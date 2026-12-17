@@ -5,12 +5,14 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using NuGetTrace;
 using TfmAudit.Model;
+using TfmAudit.NuGet;
 
 Console.OutputEncoding = Encoding.UTF8;
-const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx> [--output отчёт.html] [--build | --no-restore]";
+const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx> [--target-version версия] [--output отчёт.html] [--build | --no-restore]";
 if (args.Length < 2 || args[0] is "--help" or "-h")
 {
     Console.WriteLine(usage);
+    Console.WriteLine("--target-version задаёт минимальную версию пакета, например 13.0.4.");
     Console.WriteLine("По умолчанию выполняется dotnet restore. --build добавляет сборку, --no-restore читает готовые данные.");
     return args.FirstOrDefault() is "--help" or "-h" ? 0 : 1;
 }
@@ -23,12 +25,19 @@ try
     var offline = false;
     var build = false;
     string? output = null;
+    NuGetVersion? goal = null;
     for (var i = 2; i < args.Length; i++)
     {
         switch (args[i])
         {
             case "--no-restore": offline = true; break;
             case "--build": build = true; break;
+            case "--target-version" when i + 1 < args.Length:
+                var value = args[++i].Trim();
+                if (!Regex.IsMatch(value, @"^[0-9]+(\.[0-9]+){0,3}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$")
+                    || !NuGetVersion.TryParse(value, out goal))
+                    throw new ArgumentException($"Некорректная целевая версия «{value}». Пример: 13.0.4.");
+                break;
             case "--output" when i + 1 < args.Length: output = args[++i]; break;
             default: throw new ArgumentException($"Проверьте аргумент «{args[i]}».\n{usage}");
         }
@@ -66,9 +75,10 @@ try
             if (assets.ProjectFilePath != null && !TraceGraph.Paths.Equals(Path.GetFullPath(assets.ProjectFilePath), path))
                 throw new InvalidDataException("Файл project.assets.json принадлежит другому проекту.");
             if (assets.HasRestoreErrors) throw new InvalidDataException("NuGet записал ошибки восстановления в project.assets.json.");
-            var matches = TraceGraph.Find(package, path, assets).ToArray();
+            var matches = TraceGraph.Find(package, path, assets, goal).ToArray();
             if (matches.Length > 0) found++;
-            results.Add(new { name, targets = assets.Targets.Keys, matches });
+            var group = TraceGraph.Group(Path.GetFileNameWithoutExtension(path));
+            results.Add(new { name, group, targets = assets.Targets.Keys, matches });
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
@@ -77,7 +87,7 @@ try
         }
     }
 
-    var data = new { package, solution = Path.GetFileName(solution), offline, results, errors, found };
+    var data = new { package, goal = goal?.Original, solution = Path.GetFileName(solution), offline, results, errors, found };
     using var reader = new StreamReader(typeof(TraceGraph).Assembly.GetManifestResourceStream("NuGetTrace.report.html")!);
     Directory.CreateDirectory(Path.GetDirectoryName(output)!);
     File.WriteAllText(output, reader.ReadToEnd().Replace("/*DATA*/", JsonSerializer.Serialize(data)));
