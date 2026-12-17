@@ -55,6 +55,12 @@ public static class MarkdownReporter
         sb.AppendLine("  первый элемент цепочки: транзитивную версию напрямую не поднять (кроме явного пина).");
         sb.AppendLine("* **Минимальный набор** — жадное покрытие: набор прямых зависимостей, обновление которых");
         sb.AppendLine("  затрагивает все находки. Обновляйте сверху вниз, каждый раз перезапуская `dotnet restore`.");
+        sb.AppendLine("* **Версии сравниваются только внутри одной линейки нумерации.** `netcoreapp2.1` и `net6.0` —");
+        sb.AppendLine("  одна линейка (.NET Core / .NET 5+), поэтому разрыв 2.1 → 6.0 это четыре мажорных поколения.");
+        sb.AppendLine("  А `netstandard2.1` и `net6.0` — разные линейки, и «2.1 против 6.0» тут ничего не значит:");
+        sb.AppendLine("  такие ассеты идут уровнем «информация» без подсчёта разрыва. Короткие имена `netcoreapp2.1`");
+        sb.AppendLine("  и `netstandard2.1` отличаются одной буквой — в отчёте рядом с ними всегда стоит полное имя");
+        sb.AppendLine("  фреймворка, сверяйтесь с ним.");
         sb.AppendLine("* `netstandard2.0` формально совместим с любым современным .NET, но означает, что пакет");
         sb.AppendLine("  собирался ещё до появления вашего таргета: это кандидат на обновление, а не поломка.");
         sb.AppendLine();
@@ -108,10 +114,16 @@ public static class MarkdownReporter
         {
             sb.AppendLine("<details><summary>Худший TFM выбранных ассетов, по пакетам</summary>");
             sb.AppendLine();
-            sb.AppendLine("| TFM ассета | Пакетов |");
-            sb.AppendLine("|---|---:|");
+            sb.AppendLine("| TFM ассета | Фреймворк | Пакетов |");
+            sb.AppendLine("|---|---|---:|");
             foreach (var kv in fw.AssetTfmHistogram.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal))
-                sb.AppendLine($"| `{kv.Key}` | {kv.Value} |");
+            {
+                var name = kv.Key == "—" ? "нет TFM-ассетов" : Model.Tfm.Parse(kv.Key).DisplayName;
+                sb.AppendLine($"| `{kv.Key}` | {name} | {kv.Value} |");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("`.NET Standard` — отдельная линейка нумерации: её номера с номерами .NET не сравниваются.");
             sb.AppendLine();
             sb.AppendLine("</details>");
             sb.AppendLine();
@@ -209,7 +221,9 @@ public static class MarkdownReporter
             _ => "·",
         };
 
-        sb.AppendLine($"##### {marker} `{f.PackageId}` {f.PackageVersion} → ассет `{f.WorstAssetTfm.ShortName}`" +
+        sb.AppendLine($"##### {marker} `{f.PackageId}` {f.PackageVersion} → ассет {f.WorstAssetTfm.DisplayName} " +
+                      $"(`{f.WorstAssetTfm.ShortName}`)" +
+                      (f.GenerationsBehind > 0 ? $", отстаёт на {Ru.Generations(f.GenerationsBehind)}" : string.Empty) +
                       (f.IsDirect ? " *(прямая зависимость)*" : string.Empty));
         sb.AppendLine();
         sb.AppendLine(f.Explanation);

@@ -121,6 +121,7 @@ public static class HtmlReporter
             w.WriteStartArray();
             w.WriteStringValue(kv.Key);
             w.WriteNumberValue(kv.Value);
+            w.WriteStringValue(kv.Key == "—" ? "нет TFM-ассетов" : Model.Tfm.Parse(kv.Key).DisplayName);
             w.WriteEndArray();
         }
 
@@ -161,7 +162,9 @@ public static class HtmlReporter
             w.WriteString("sev", f.Severity.Code());
             w.WriteString("kind", f.Kind.ToString());
             w.WriteString("assetTfm", f.WorstAssetTfm.ShortName);
+            w.WriteString("assetTfmName", f.WorstAssetTfm.DisplayName);
             w.WriteNumber("behind", f.GenerationsBehind);
+            w.WriteString("path", f.GenerationPath);
             w.WriteNumber("depth", f.Depth);
             w.WriteBoolean("direct", f.IsDirect);
             w.WriteString("explanation", f.Explanation);

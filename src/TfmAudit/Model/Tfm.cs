@@ -127,6 +127,29 @@ public sealed class Tfm : IEquatable<Tfm>
         }
     }
 
+    /// <summary>
+    /// Имя для отчётов: человекочитаемое плюс короткое в скобках — «.NET Core 2.1 (netcoreapp2.1)».
+    /// Короткие имена <c>netcoreapp2.1</c> и <c>netstandard2.1</c> различаются одной буквой в середине
+    /// и читаются как одно и то же, хотя это разные линейки нумерации; выводить только короткое имя
+    /// значит гарантированно вводить оператора в заблуждение.
+    /// </summary>
+    public string DisplayWithShort =>
+        DisplayName.Equals(ShortName, StringComparison.OrdinalIgnoreCase)
+            ? ShortName
+            : $"{DisplayName} ({ShortName})";
+
+    /// <summary>Название линейки нумерации: внутри неё версии сравнимы, между линейками — нет.</summary>
+    public string FamilyName => Family switch
+    {
+        TfmFamily.NetCoreApp => ".NET Core / .NET 5+",
+        TfmFamily.NetStandard => ".NET Standard",
+        TfmFamily.NetFramework => ".NET Framework",
+        TfmFamily.PortableProfile => "Portable",
+        TfmFamily.Agnostic => "без фреймворка",
+        TfmFamily.Other => "платформенный",
+        _ => "неизвестная",
+    };
+
     /// <summary>Разбор TFM. Никогда не бросает исключение: неизвестное превращается в <see cref="TfmFamily.Unknown"/>.</summary>
     public static Tfm Parse(string value)
     {
@@ -198,14 +221,62 @@ public sealed class Tfm : IEquatable<Tfm>
     }
 
     /// <summary>
-    /// Насколько ассет «моложе» цели, в мажорных поколениях. Определено только внутри одного семейства.
-    /// Положительное число — ассет отстаёт.
+    /// Насколько ассет отстаёт от цели, в мажорных поколениях. Определено только внутри одного
+    /// семейства. Считается по числу реально выпущенных мажорных версий, а не вычитанием номеров:
+    /// см. <see cref="MajorsUpTo"/>.
     /// </summary>
-    public int MajorGenerationsBehind(Tfm target)
+    public int MajorGenerationsBehind(Tfm target) => MajorsUpTo(target).Count;
+
+    /// <summary>
+    /// Мажорные версии семейства, вышедшие после этого TFM и до целевого включительно,
+    /// в порядке выпуска.
+    /// <para>
+    /// Вычитать номера нельзя: в линейке .NET Core / .NET 5+ версии 4 не существует — после 3.1
+    /// вышла .NET 5, чтобы номер не путался с .NET Framework 4.x. Поэтому от 2.1 до 8.0
+    /// не «8 − 2 = 6» поколений, а пять: 3, 5, 6, 7, 8.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<int> MajorsUpTo(Tfm target)
     {
-        if (Family != target.Family) return 0;
-        return target.Version.Major - Version.Major;
+        if (Family != target.Family || target.Version.Major <= Version.Major)
+            return Array.Empty<int>();
+
+        var result = new List<int>();
+        for (var major = Version.Major + 1; major <= target.Version.Major; major++)
+        {
+            if (IsSkippedMajor(Family, major)) continue;
+            result.Add(major);
+        }
+
+        return result;
     }
+
+    /// <summary>Лестница поколений для отчёта: «2.1 → 3 → 5 → 6 → 7 → 8».</summary>
+    public string MajorLadder(Tfm target)
+    {
+        var steps = MajorsUpTo(target);
+        if (steps.Count == 0) return string.Empty;
+
+        var head = Version.Minor > 0
+            ? $"{Version.Major}.{Version.Minor}"
+            : Version.Major.ToString(CultureInfo.InvariantCulture);
+
+        return head + " → " + string.Join(" → ", steps);
+    }
+
+    /// <summary>true, если между этим TFM и целевым пропущен несуществующий мажорный номер.</summary>
+    public bool LadderSkipsMissingMajor(Tfm target)
+    {
+        if (Family != target.Family) return false;
+        for (var major = Version.Major + 1; major <= target.Version.Major; major++)
+            if (IsSkippedMajor(Family, major)) return true;
+
+        return false;
+    }
+
+    /// <summary>Мажорные номера, которых в линейке никогда не было.</summary>
+    private static bool IsSkippedMajor(TfmFamily family, int major) =>
+        family == TfmFamily.NetCoreApp && major == 4;
 
     public bool Equals(Tfm? other) =>
         other is not null && Family == other.Family && Version == other.Version &&

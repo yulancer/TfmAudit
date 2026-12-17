@@ -63,8 +63,9 @@ td.num,th.num{text-align:right;white-space:nowrap}
 tbody tr:hover{background:var(--bg)}
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 
-.bars{display:grid;grid-template-columns:auto 3rem 1fr;gap:6px 10px;align-items:center;font-size:12.5px}
+.bars{display:grid;grid-template-columns:auto auto 3rem 1fr;gap:6px 10px;align-items:center;font-size:12.5px}
 .bars .t{white-space:nowrap}
+.bars .fw{white-space:nowrap;color:var(--muted)}
 .bars .v{text-align:right;color:var(--muted)}
 .bars .b{height:9px;border-radius:5px;background:var(--info)}
 .bars .row.target .b{background:var(--ok)}
@@ -161,6 +162,12 @@ footer{color:var(--muted);font-size:12px;text-align:center;margin-top:28px}
       NuGet выбирает наибольшую папку, не превышающую таргет, поэтому подмена происходит молча, без предупреждений сборки.</p>
       <p>Каждый таргет проверяется относительно себя: мультитаргетность и условные ссылки
       (<code>Condition="'$(TargetFramework)'=='net6.0'"</code>) находками не считаются.</p>
+      <p><b>Версии сравниваются только внутри одной линейки нумерации.</b> <code>netcoreapp2.1</code> и
+      <code>net6.0</code> — одна линейка, поэтому это разрыв в четыре мажорных поколения. А
+      <code>netstandard2.1</code> и <code>net6.0</code> — разные линейки, и «2.1 против 6.0» тут ничего не
+      значит: такие ассеты идут уровнем «информация» без подсчёта разрыва. Короткие имена
+      <code>netcoreapp2.1</code> и <code>netstandard2.1</code> отличаются одной буквой, поэтому рядом
+      с ними всегда выводится полное имя фреймворка.</p>
     </div>
   </header>
 
@@ -303,13 +310,16 @@ function histogram(fw){
   fw.histogram.forEach(function(r){
     var cls = "row" + (r[0] === fw.tfm ? " target" : (r[0] === "—" ? " none" : ""));
     rows.push(el("div", { class:cls + " t mono", text:r[0] }));
+    rows.push(el("div", { class:cls + " fw", text:r[2] || "" }));
     rows.push(el("div", { class:cls + " v", text:String(r[1]) }));
     var track = el("div", { class:cls }, [ el("div", { class:"b", style:"width:" + Math.max(2, r[1]*100/max) + "%" }) ]);
     rows.push(track);
   });
   return el("div", {}, [
     el("p", { class:"hint", style:"margin:16px 0 8px", text:"Худший TFM выбранных ассетов, по пакетам:" }),
-    el("div", { class:"bars" }, rows)
+    el("div", { class:"bars" }, rows),
+    el("p", { class:"hint", style:"margin:8px 0 0",
+      text:".NET Standard — отдельная линейка нумерации: её номера с номерами .NET не сравниваются." })
   ]);
 }
 
@@ -427,8 +437,11 @@ function findingCard(f){
       el("span", { class:"badge " + f.sev, text:SEV_RU[f.sev] }),
       el("span", { class:"id", text:f.id }),
       el("span", { class:"ver", text:f.version }),
-      el("span", { class:"badge tfm", text:"ассет " + f.assetTfm }),
-      f.behind > 0 ? el("span", { class:"badge " + f.sev, text:"−" + f.behind + " " + plural(f.behind, "поколение", "поколения", "поколений") }) : null,
+      el("span", { class:"badge tfm", title:"короткое имя TFM: " + f.assetTfm,
+        text:"ассет " + (f.assetTfmName || f.assetTfm) + " · " + f.assetTfm }),
+      f.behind > 0 ? el("span", { class:"badge " + f.sev, title:f.path ? "лестница поколений: " + f.path : null,
+        text:"−" + f.behind + " " + plural(f.behind, "поколение", "поколения", "поколений") +
+             (f.path ? " · " + f.path : "") }) : null,
       f.direct ? el("span", { class:"badge direct", text:"прямая зависимость" }) : null,
     ]),
     el("p", { class:"why", text:f.explanation }),

@@ -1,0 +1,9 @@
+schema: spec-driven
+created: 2026-09-10
+goal: >-
+  Считать разрыв поколений по реально выпущенным мажорным версиям, а не вычитанием номеров:
+  в линейке .NET нет версии 4, поэтому netcoreapp2.1 под net8.0 — пять поколений, а не шесть.
+affected_areas:
+  - src/TfmAudit/Model
+  - src/TfmAudit/Analysis
+  - src/TfmAudit/Reporting

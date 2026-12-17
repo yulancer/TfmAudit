@@ -1,5 +1,6 @@
 using System.Text;
 using TfmAudit.Analysis;
+using TfmAudit.Model;
 
 namespace TfmAudit.Reporting;
 
@@ -114,16 +115,23 @@ public sealed class ConsoleReporter
 
         var items = fw.AssetTfmHistogram.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).ToList();
         var max = items.Max(kv => kv.Value);
-        var width = Math.Max(4, items.Max(kv => kv.Key.Length));
+        var shortWidth = Math.Max(4, items.Max(kv => kv.Key.Length));
+        var names = items.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Key == "—" ? "нет TFM-ассетов" : Tfm.Parse(kv.Key).DisplayName,
+            StringComparer.Ordinal);
+        var nameWidth = names.Values.Max(n => n.Length);
 
         foreach (var kv in items)
         {
-            var bars = max == 0 ? 0 : (int)Math.Round(kv.Value * 32.0 / max);
+            var bars = max == 0 ? 0 : (int)Math.Round(kv.Value * 24.0 / max);
             var isTarget = kv.Key.Equals(fw.Tfm.ShortName, StringComparison.OrdinalIgnoreCase);
             var bar = new string('█', Math.Max(kv.Value > 0 ? 1 : 0, bars));
-            var line = $"    {kv.Key.PadRight(width)}  {kv.Value,4}  {bar}";
+            var line = $"    {kv.Key.PadRight(shortWidth)}  {names[kv.Key].PadRight(nameWidth)}  {kv.Value,4}  {bar}";
             _out.WriteLine(isTarget ? C(Green, line) : kv.Key == "—" ? C(Dim, line) : line);
         }
+
+        _out.WriteLine(C(Dim, "    (.NET Standard — отдельная линейка нумерации: её номера с номерами .NET не сравниваются)"));
     }
 
     private void WriteRecommendations(FrameworkAnalysis fw)
@@ -217,8 +225,11 @@ public sealed class ConsoleReporter
         };
 
         var head = $"  {bullet} {f.PackageId} {f.PackageVersion}";
-        var tail = $"  →  ассет {f.WorstAssetTfm.ShortName}" +
-                   (f.GenerationsBehind > 0 ? $" (отстаёт на {f.GenerationsBehind})" : string.Empty) +
+        var tail = $"  →  ассет {f.WorstAssetTfm.DisplayWithShort}" +
+                   (f.GenerationsBehind > 0
+                       ? $", отстаёт на {Ru.Generations(f.GenerationsBehind)}" +
+                         (f.GenerationPath.Length > 0 ? $": {f.GenerationPath}" : string.Empty)
+                       : string.Empty) +
                    (f.IsDirect ? "  [прямая зависимость]" : string.Empty);
         _out.WriteLine(C(colour, head) + C(Dim, tail));
 

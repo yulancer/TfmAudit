@@ -115,6 +115,7 @@ public static class JsonReporter
             w.WriteString("targetTfm", f.TargetTfm.ShortName);
             w.WriteString("assetTfm", f.WorstAssetTfm.ShortName);
             w.WriteNumber("generationsBehind", f.GenerationsBehind);
+            w.WriteString("generationPath", f.GenerationPath);
             w.WriteNumber("depth", f.Depth);
             w.WriteBoolean("isDirect", f.IsDirect);
             w.WriteString("explanation", f.Explanation);

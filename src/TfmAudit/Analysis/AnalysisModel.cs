@@ -186,6 +186,12 @@ public sealed class Finding
     /// <summary>Глубина в графе: 1 — прямая зависимость.</summary>
     public int Depth { get; }
 
+    /// <summary>
+    /// Лестница поколений от ассета до таргета: «2.1 → 3 → 5 → 6 → 7 → 8». Пустая строка,
+    /// если поколения несопоставимы (ассет другого семейства).
+    /// </summary>
+    public string GenerationPath => WorstAssetTfm.MajorLadder(TargetTfm);
+
     /// <summary>Совет по обновлению из NuGet-фида (заполняется только в режиме --online).</summary>
     public UpgradeAdvice? Upgrade { get; set; }
 
@@ -195,9 +201,16 @@ public sealed class Finding
     {
         FindingKind.LowerGeneration =>
             $"Под таргетом {TargetTfm.DisplayName} пакет отдаёт ассеты для {WorstAssetTfm.DisplayName} — " +
-            $"это {GenerationsBehind} {Plural(GenerationsBehind, "мажорное поколение", "мажорных поколения", "мажорных поколений")} назад.",
+            $"это {GenerationsBehind} {Plural(GenerationsBehind, "мажорное поколение", "мажорных поколения", "мажорных поколений")} назад" +
+            (GenerationPath.Length > 0 ? $" ({GenerationPath})" : string.Empty) + "." +
+            (WorstAssetTfm.LadderSkipsMissingMajor(TargetTfm)
+                ? " Поколения считаются по выпущенным версиям, а не вычитанием номеров: версии .NET 4 не существовало."
+                : string.Empty),
         FindingKind.NetStandardAsset =>
             $"Под таргетом {TargetTfm.DisplayName} используется ассет {WorstAssetTfm.DisplayName}. " +
+            ".NET Standard — отдельная линейка нумерации, поэтому " +
+            $"{WorstAssetTfm.Version.Major}.{WorstAssetTfm.Version.Minor} здесь не «на несколько версий ниже» " +
+            $"чем {TargetTfm.Version.Major}.{TargetTfm.Version.Minor}: эти номера несопоставимы. " +
             "Формально совместимо, но означает, что пакет собирался ещё до появления текущего таргета.",
         FindingKind.ForeignFamilyAsset =>
             $"Под таргетом {TargetTfm.DisplayName} подставлен ассет {WorstAssetTfm.DisplayName} из другого семейства — " +
