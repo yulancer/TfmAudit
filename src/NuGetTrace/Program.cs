@@ -8,10 +8,11 @@ using TfmAudit.Model;
 using TfmAudit.NuGet;
 
 Console.OutputEncoding = Encoding.UTF8;
-const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx> [--target-version версия] [--output отчёт.html] [--build | --no-restore]";
+const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx | --repos-root папка> [--target-version версия] [--output отчёт.html] [--build | --no-restore]";
 if (args.Length < 2 || args[0] is "--help" or "-h")
 {
     Console.WriteLine(usage);
+    Console.WriteLine("--repos-root требует --target-version. Удаляет изменения и неотслеживаемые файлы в дочерних репозиториях, обновляет master из origin.");
     Console.WriteLine("--target-version задаёт минимальную версию пакета, например 13.0.4.");
     Console.WriteLine("По умолчанию выполняется dotnet restore. --build добавляет сборку, --no-restore читает готовые данные.");
     return args.FirstOrDefault() is "--help" or "-h" ? 0 : 1;
@@ -26,12 +27,17 @@ try
     var build = false;
     string? output = null;
     NuGetVersion? goal = null;
-    for (var i = 2; i < args.Length; i++)
+    string? root = null;
+    string? input = null;
+    for (var i = 1; i < args.Length; i++)
     {
         switch (args[i])
         {
+            case "--repos-root" when root == null && i + 1 < args.Length: root = args[++i]; break;
             case "--no-restore": offline = true; break;
             case "--build": build = true; break;
+            case "--target-version" when goal != null:
+                throw new ArgumentException("Укажите --target-version только один раз.");
             case "--target-version" when i + 1 < args.Length:
                 var value = args[++i].Trim();
                 if (!Regex.IsMatch(value, @"^[0-9]+(\.[0-9]+){0,3}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$")
@@ -39,17 +45,79 @@ try
                     throw new ArgumentException($"Некорректная целевая версия «{value}». Пример: 13.0.4.");
                 break;
             case "--output" when i + 1 < args.Length: output = args[++i]; break;
+            case var path when input == null && !path.StartsWith("--"): input = path; break;
             default: throw new ArgumentException($"Проверьте аргумент «{args[i]}».\n{usage}");
         }
     }
     if (offline && build) throw new ArgumentException("Выберите либо --build, либо --no-restore.");
 
-    var solution = FindSolution(Path.GetFullPath(args[1]));
-    var directory = Path.GetDirectoryName(solution)!;
+    if ((input == null) == (root == null)) throw new ArgumentException(usage);
+    if (root != null && (goal == null || offline))
+        throw new ArgumentException("Для --repos-root требуется --target-version и восстановление пакетов без --no-restore.");
+
+    var solution = input == null ? null : FindSolution(Path.GetFullPath(input));
+    var directory = solution == null ? Path.GetFullPath(root!) : Path.GetDirectoryName(solution)!;
     output = Path.GetFullPath(output ?? Path.Combine(directory, $"nuget-trace-{package}.html"));
     if (!output.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
         throw new ArgumentException("Для отчёта укажите файл с расширением .html.");
 
+    if (goal != null) Console.WriteLine($"Минимальная версия {package} — {goal.Original}");
+    object data;
+    bool incomplete;
+    if (solution != null)
+    {
+        var report = Analyze(solution, package, goal, offline, build);
+        data = new { package, goal = goal?.Original, offline, report.solution, report.results, report.errors, report.found };
+        incomplete = report.errors.Count > 0;
+    }
+    else
+    {
+        var repositories = Repository.Find(directory, output)
+            .Select(path => new RepositoryReport(Path.GetFileName(path))).ToArray();
+        // Межпроектные ссылки могут вести в соседние рабочие копии.
+        foreach (var report in repositories)
+        {
+            Console.WriteLine($"Обновление репозитория {report.name}");
+            try { Repository.Update(Path.Combine(directory, report.name)); }
+            catch (Exception error) { report.AddError(error.Message); }
+        }
+        foreach (var report in repositories.Where(r => r.errors.Count == 0))
+        {
+            var path = Path.Combine(directory, report.name);
+            Console.WriteLine($"Проверка репозитория {report.name}");
+            try
+            {
+                foreach (var file in Repository.Solutions(path))
+                {
+                    try { report.solutions.Add(Analyze(file, package, goal, false, build, path)); }
+                    catch (Exception error) { report.AddError($"{Path.GetRelativePath(path, file)} — {error.Message}"); }
+                }
+                if (report.solutions.Count == 0 && report.errors.Count == 0)
+                    report.AddError("Нет решений .sln или .slnx.");
+            }
+            catch (Exception error) { report.AddError(error.Message); }
+        }
+        data = new { package, goal = goal!.Original, repositories };
+        var failed = repositories.Count(r => r.errors.Count > 0 || r.solutions.Any(s => s.errors.Count > 0));
+        Console.WriteLine($"Репозиториев: {repositories.Length}. С ошибками: {failed}.");
+        incomplete = failed > 0;
+    }
+
+    using var reader = new StreamReader(typeof(TraceGraph).Assembly.GetManifestResourceStream("NuGetTrace.report.html")!);
+    Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+    File.WriteAllText(output, reader.ReadToEnd().Replace("/*DATA*/", JsonSerializer.Serialize(data)));
+    Console.WriteLine($"Отчёт: {output}");
+    return incomplete ? 2 : 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine($"Ошибка nuget-trace: {error.Message}");
+    return 1;
+}
+
+static SolutionReport Analyze(string solution, string package, NuGetVersion? goal, bool offline, bool build, string? repository = null)
+{
+    var directory = Path.GetDirectoryName(solution)!;
     var projects = ReadProjects(solution).Select(path => Path.GetFullPath(path.Replace('\\', '/'), directory))
         .Where(path => Regex.IsMatch(path, @"\.(cs|fs|vb)proj$", RegexOptions.IgnoreCase))
         .Distinct(TraceGraph.Paths).OrderBy(path => path, TraceGraph.Paths).ToArray();
@@ -57,7 +125,7 @@ try
 
     if (!offline)
     {
-        RunDotnet(solution, "restore");
+        RunDotnet(solution, "restore", repository != null ? new[] { "--force" } : Array.Empty<string>());
         if (build || projects.Any(path => !File.Exists(AssetsPath(path))))
             RunDotnet(solution, "build", "--no-restore");
     }
@@ -67,7 +135,7 @@ try
     var found = 0;
     foreach (var path in projects)
     {
-        var name = Path.GetRelativePath(directory, path);
+        var name = Path.GetRelativePath(repository ?? directory, path);
         try
         {
             if (!File.Exists(path)) throw new FileNotFoundException("Файл проекта отсутствует.");
@@ -87,19 +155,9 @@ try
         }
     }
 
-    var data = new { package, goal = goal?.Original, solution = Path.GetFileName(solution), offline, results, errors, found };
-    using var reader = new StreamReader(typeof(TraceGraph).Assembly.GetManifestResourceStream("NuGetTrace.report.html")!);
-    Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-    File.WriteAllText(output, reader.ReadToEnd().Replace("/*DATA*/", JsonSerializer.Serialize(data)));
-    Console.WriteLine($"Проверено проектов: {results.Count}/{projects.Length}. С пакетом: {found}. Отчёт: {output}");
-    return errors.Count == 0 ? 0 : 2;
+    Console.WriteLine($"Проверено проектов: {results.Count}/{projects.Length}. С пакетом: {found}.");
+    return new SolutionReport(Path.GetRelativePath(repository ?? directory, solution), results, errors, found);
 }
-catch (Exception error)
-{
-    Console.Error.WriteLine($"Ошибка nuget-trace: {error.Message}");
-    return 1;
-}
-
 static string AssetsPath(string project) => Path.Combine(Path.GetDirectoryName(project)!, "obj", "project.assets.json");
 
 static string FindSolution(string path)
@@ -138,5 +196,18 @@ static void RunDotnet(string solution, string command, params string[] options)
     using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить dotnet.");
     process.WaitForExit();
     if (process.ExitCode != 0)
-        throw new InvalidOperationException($"dotnet {command} завершился с кодом {process.ExitCode}. Отчёт не обновлён.");
+        throw new InvalidOperationException($"dotnet {command} завершился с кодом {process.ExitCode}.");
+}
+
+internal sealed record SolutionReport(string solution, List<object> results, List<string> errors, int found);
+internal sealed record RepositoryReport(string name)
+{
+    internal void AddError(string message)
+    {
+        errors.Add(message);
+        Console.Error.WriteLine($"{name} — {message}");
+    }
+
+    public List<SolutionReport> solutions { get; } = new();
+    public List<string> errors { get; } = new();
 }

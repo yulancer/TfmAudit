@@ -99,5 +99,19 @@ foreach ($project in $data.results) {
         throw "Ошибка выбора компонента для обновления в $($project.name)."
     }
 }
+# На разных платформах один проект может получить разные исправления пакета.
+$report = Join-Path $work 'patch.html'
+@'
+{"targets":{"net6.0":{"Newtonsoft.Json/13.0.3":{}},"net8.0":{"Newtonsoft.Json/13.0.4":{}}}}
+'@ | Set-Content "$work/App/obj/project.assets.json"
+foreach ($goal in '13.0.4','3.0.4') {
+    dotnet $tool Newtonsoft.Json "$work/Test.sln" --no-restore --target-version $goal --output $report
+    if ($LASTEXITCODE) { throw "Ошибка запуска для цели $goal." }
+    $data = Read-TraceReport
+    $expected = if ($goal -eq '13.0.4') { 'below,equal' } else { 'above,above' }
+    if ($data.goal -ne $goal -or ($data.results[0].matches.status -join ',') -ne $expected) {
+        throw "Ошибка сравнения версий Newtonsoft.Json с $goal."
+    }
+}
 Write-Host 'Проверки NuGet Trace пройдены.'
 exit 0

@@ -57,8 +57,35 @@ a{color:var(--blue)}
 #goal{color:#91f5dd;font-weight:600;margin-top:8px}
 footer{margin-top:24px}
 @media(max-width:600px){main{margin:12px auto}header,article,details{padding:16px}.bar>*{width:100%}.bar input{flex-basis:100%}}
+table{width:100%;border-collapse:collapse;background:var(--card);text-align:left}
+th,td{padding:10px 14px;border-bottom:1px solid var(--line)}
+th{color:var(--sub);font-size:13px}
+td button{padding:4px 8px;text-align:left;overflow-wrap:anywhere}
+#overview .bar{margin-top:16px}
+#navigation{margin-bottom:16px}
+[hidden]{display:none!important}
 </style>
-<main>
+<main id="overview" hidden>
+<header>
+<div class="brand">NUGET TRACE　 /　 РЕПОЗИТОРИИ</div>
+<h1 id="title"></h1><div id="totals"></div>
+</header>
+<div class="bar">
+<input type="search" id="repository" placeholder="Поиск по репозиторию" aria-label="Репозиторий">
+<select id="status" aria-label="Состояние">
+<option value="all">Все репозитории</option><option value="below">Ниже цели</option>
+<option value="error">Ошибки проверки</option><option value="ok">Соответствуют цели</option>
+<option value="absent">Без пакета</option>
+</select>
+</div>
+<div style="overflow-x:auto">
+<table><thead><tr><th>Репозиторий</th><th>Состояние</th><th>Версии ниже цели</th><th>Проектов ниже цели / с пакетом</th></tr></thead>
+<tbody id="summary"></tbody></table>
+</div>
+</main>
+<main id="detail">
+<div id="navigation" hidden></div>
+<div id="content">
 <header>
 <div class="brand">NUGET TRACE　 /　 ЗАВИСИМОСТИ</div>
 <h1 id="package"></h1><div id="solution"></div><div id="goal"></div><div id="stats"></div><div id="versions"></div>
@@ -77,12 +104,13 @@ footer{margin-top:24px}
 <div id="cards"></div>
 <div id="absent"></div>
 <footer>Версии выбраны NuGet при восстановлении. Подчёркнут ближайший внутренний компонент или прямая ссылка проекта. После изменения проверьте граф повторно. Наличие пакета само по себе не подтверждает уязвимость.</footer>
+</div>
 </main>
 <script id="data" type="application/json">/*DATA*/</script>
 <script>
 'use strict';
 const byId = id => document.getElementById(id);
-const data = JSON.parse(byId('data').textContent);
+const report = JSON.parse(byId('data').textContent);
 function add(parent, tag, text='', style='') {
     const element = document.createElement(tag);
     element.textContent = text;
@@ -90,6 +118,94 @@ function add(parent, tag, text='', style='') {
     parent.append(element);
     return element;
 }
+if (report.repositories) overview();
+else showSolution(report);
+
+function overview() {
+    const title = report.package + ' ≥ ' + report.goal;
+    document.title = byId('title').textContent = title;
+    const template = byId('content').cloneNode(true);
+    byId('detail').hidden = true;
+    byId('overview').hidden = false;
+    const rows = report.repositories.map(repo => {
+        const found = new Set(), below = new Set(), versions = new Set();
+        let error = !!repo.errors.length;
+        for (const solution of repo.solutions) {
+            if (solution.errors.length) error = true;
+            for (const project of solution.results) {
+                if (project.matches.length) found.add(project.name);
+                for (const match of project.matches) {
+                    if (match.status === 'unknown') error = true;
+                    if (match.status !== 'below') continue;
+                    below.add(project.name);
+                    versions.add(match.version);
+                }
+            }
+        }
+        const status = below.size ? 'below' : error ? 'error' : found.size ? 'ok' : 'absent';
+        return {repo, found, below, versions, error, status};
+    });
+    const labels = {below:'Обновить', error:'Проверка неполная', ok:'Цель достигнута', absent:'Нет пакета'};
+    const rank = row => Object.keys(labels).indexOf(row.status);
+    rows.sort((a,b) => rank(a)-rank(b) || b.below.size-a.below.size);
+    byId('totals').textContent = 'Репозиториев — ' + rows.length + '　 Ниже цели — ' +
+        rows.filter(r => r.below.size).length + '　 С ошибками — ' + rows.filter(r => r.error).length;
+    function draw() {
+        const body = byId('summary'), filter = byId('status').value;
+        body.replaceChildren();
+        for (const row of rows) {
+            if (filter !== 'all' && filter !== row.status && !(filter === 'error' && row.error)) continue;
+            if (!row.repo.name.toLowerCase().includes(byId('repository').value.trim().toLowerCase())) continue;
+            const tr = add(body,'tr');
+            add(add(tr,'td'),'button',row.repo.name).onclick = () => openRepo(row);
+            const state = add(tr,'td',labels[row.status],row.error || row.below.size ? 'warn' : '');
+            if (row.error && row.below.size) add(state,'div','Проверка неполная');
+            add(tr,'td',[...row.versions].join(', ') || '—');
+            add(tr,'td',row.repo.solutions.length ? row.below.size + ' / ' + row.found.size : '—');
+        }
+        if (!body.children.length) add(add(body,'tr'),'td','Нет совпадений').colSpan = 4;
+    }
+    function openRepo({repo,below}) {
+        const position = window.scrollY;
+        byId('overview').hidden = true;
+        byId('detail').hidden = false;
+        const nav = byId('navigation');
+        nav.hidden = false;
+        nav.replaceChildren();
+        add(nav,'button','← Все репозитории').onclick = () => {
+            byId('detail').hidden = true;
+            byId('overview').hidden = false;
+            document.title = title;
+            window.scrollTo(0,position);
+        };
+        add(nav,'h2',repo.name);
+        for (const error of repo.errors) add(nav,'div',error,'warn');
+        const choices = add(nav,'select');
+        choices.setAttribute('aria-label','Решение');
+        choices.hidden = repo.solutions.length < 2;
+        for (const s of repo.solutions) {
+            const count = s.results.filter(p => p.matches.some(m => m.status === 'below')).length;
+            add(choices,'option',s.solution + ' · Ниже цели ' + count + (s.errors.length ? ' · Ошибки' : ''));
+        }
+        function select() {
+            byId('content').replaceWith(template.cloneNode(true));
+            const solution = repo.solutions[choices.selectedIndex];
+            byId('content').hidden = !solution;
+            if (!solution) return;
+            byId('below').checked = solution.results.some(p => p.matches.some(m => m.status === 'below'));
+            showSolution({...solution, package:report.package, goal:report.goal});
+        }
+        if (below.size) choices.selectedIndex = repo.solutions.findIndex(s =>
+            s.results.some(p => p.matches.some(m => m.status === 'below')));
+        choices.onchange = select;
+        select();
+        window.scrollTo(0,0);
+    }
+    byId('repository').oninput = byId('status').onchange = draw;
+    draw();
+}
+
+function showSolution(data) {
 document.title = data.package + ' · ' + data.solution;
 byId('package').textContent = data.package;
 byId('solution').textContent = data.solution + (data.offline ? ' · Готовые данные без восстановления' : ' · После восстановления');
@@ -114,8 +230,15 @@ if (data.goal) {
 const groups = {Rbp:'Отдел · Rbp.*', Psb:'Банк · Psb.*', external:'Сторонние проекты'};
 const headings = {self:'В самом проекте', Rbp:'В компоненте отдела · Rbp.*',
     Psb:'В компоненте банка · Psb.*', external:'Сторонняя зависимость'};
-const statuses = {below:'Обновить до ' + data.goal, equal:'Целевая версия', above:'Выше цели',
-    unknown:'Версия не распознана'};
+function versionLabel(match) {
+    if (!data.goal) return match.version;
+    switch (match.status) {
+        case 'below': return match.version + ' < ' + data.goal + ' · Ниже цели';
+        case 'equal': return match.version + ' = ' + data.goal + ' · Целевая версия';
+        case 'above': return match.version + ' > ' + data.goal + ' · Выше цели';
+        default: return match.version + ' · Версия не распознана';
+    }
+}
 
 function renderPlan(rows) {
     const plan = byId('plan'), title = byId('planTitle');
@@ -254,8 +377,7 @@ function render() {
             const section = add(card,'section');
             const heading = add(section,'div','','heading');
             add(heading,'span',match.target,'chip');
-            add(heading,'span',match.version,'chip hit ' + match.status);
-            if (data.goal) add(heading,'span',statuses[match.status],'chip ' + match.status);
+            add(heading,'span',versionLabel(match),'chip hit ' + match.status);
             const direct = match.roots.includes(match.id);
             const nodes = new Map(match.nodes.map(node => [node.id,node]));
             if (match.roots.length) {
@@ -292,5 +414,6 @@ byId('reset').onclick = () => {
     render();
 };
 render();
+}
 </script>
 </html>
