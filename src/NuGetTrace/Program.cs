@@ -1,19 +1,21 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Xml.Linq;
 using NuGetTrace;
-using TfmAudit.Model;
 using TfmAudit.NuGet;
+using static NuGetTrace.SolutionFiles;
 
 Console.OutputEncoding = Encoding.UTF8;
+const string defaultBranch = "PSBCORP-2556110";
+const string pinUsage = "nuget-trace <пакет> <корень репозитория | --repos-root папка> --pin --target-version <версия> [--branch имя] [--dry-run]";
 const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx | --repos-root папка> [--target-version версия] [--output отчёт.html] [--build | --no-restore]";
 if (args.Length < 2 || args[0] is "--help" or "-h")
 {
     Console.WriteLine(usage);
-    Console.WriteLine("nuget-trace <пакет> <корень репозитория> --pin --target-version <версия>");
-    Console.WriteLine("--pin сбрасывает изменения и удаляет неотслеживаемые файлы при переходе на master, создаёт и публикует ветку PSBCORP-2556110 с правкой Directory.Packages.props.");
+    Console.WriteLine(pinUsage);
+    Console.WriteLine("--pin --dry-run показывает план по результатам restore во временной копии origin/master. Исходные репозитории не изменяются.");
+    Console.WriteLine("--pin сбрасывает изменения и удаляет неотслеживаемые файлы при переходе на master, создаёт и публикует ветку с правкой Directory.Packages.props.");
+    Console.WriteLine($"--branch задаёт имя ветки и префикс коммита для --pin. По умолчанию {defaultBranch}.");
     Console.WriteLine("--repos-root требует --target-version. Удаляет изменения и неотслеживаемые файлы в дочерних репозиториях, обновляет master из origin.");
     Console.WriteLine("--target-version задаёт минимальную версию пакета, например 13.0.4.");
     Console.WriteLine("По умолчанию выполняется dotnet restore. --build добавляет сборку, --no-restore читает готовые данные.");
@@ -27,6 +29,8 @@ try
         throw new ArgumentException("Укажите идентификатор пакета NuGet.");
     var offline = false;
     var pin = false;
+    var dryRun = false;
+    string? branch = null;
     var build = false;
     string? output = null;
     NuGetVersion? goal = null;
@@ -37,6 +41,11 @@ try
         switch (args[i])
         {
             case "--pin" when !pin: pin = true; break;
+            case "--dry-run" when !dryRun: dryRun = true; break;
+            case "--branch" when branch == null && i + 1 < args.Length && !args[i + 1].StartsWith("-"):
+                branch = args[++i];
+                break;
+            case "--branch": throw new ArgumentException("Укажите --branch один раз с именем ветки.");
             case "--repos-root" when root == null && i + 1 < args.Length: root = args[++i]; break;
             case "--no-restore": offline = true; break;
             case "--build": build = true; break;
@@ -56,12 +65,41 @@ try
     if (offline && build) throw new ArgumentException("Выберите либо --build, либо --no-restore.");
     if (pin)
     {
-        if (string.IsNullOrWhiteSpace(input) || !Directory.Exists(input) || goal == null ||
-            root != null || offline || build || output != null)
-            throw new ArgumentException("Для --pin укажите только пакет, корень репозитория и --target-version <версия>.");
-        Repository.Pin(Path.TrimEndingDirectorySeparator(Path.GetFullPath(input)), package, goal);
-        return 0;
+        if ((input == null) == (root == null) || !Directory.Exists(input ?? root) ||
+            goal == null || offline || build || output != null)
+            throw new ArgumentException(pinUsage);
+        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath((input ?? root)!));
+        branch ??= defaultBranch;
+        Repository.ValidateBranch(folder, branch);
+        if (root == null)
+        {
+            Repository.Pin(folder, package, goal, branch, dryRun);
+            return 0;
+        }
+
+        var paths = Repository.Find(folder);
+        var errors = 0;
+        var changed = new List<string>();
+        foreach (var path in paths)
+        {
+            Console.WriteLine($"Проверка {package} в {path}");
+            try
+            {
+                if (Repository.Pin(path, package, goal, branch, dryRun)) changed.Add(path);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"{path} — {error.Message}");
+                errors++;
+            }
+        }
+        if (dryRun)
+            foreach (var path in changed) Console.WriteLine($"Будет изменён: {path}");
+        Console.WriteLine($"Репозиториев: {paths.Length}. {(dryRun ? "К изменению" : "Опубликовано")}: {changed.Count}. Пропущено: {paths.Length - errors - changed.Count}. С ошибками: {errors}.");
+        return errors == 0 ? 0 : 2;
     }
+    if (dryRun) throw new ArgumentException("--dry-run доступен только с --pin.");
+    if (branch != null) throw new ArgumentException("--branch доступен только с --pin.");
 
     if ((input == null) == (root == null)) throw new ArgumentException(usage);
     if (root != null && (goal == null || offline))
@@ -130,10 +168,7 @@ catch (Exception error)
 static SolutionReport Analyze(string solution, string package, NuGetVersion? goal, bool offline, bool build, string? repository = null)
 {
     var directory = Path.GetDirectoryName(solution)!;
-    var projects = ReadProjects(solution).Select(path => Path.GetFullPath(path.Replace('\\', '/'), directory))
-        .Where(path => Regex.IsMatch(path, @"\.(cs|fs|vb)proj$", RegexOptions.IgnoreCase))
-        .Distinct(TraceGraph.Paths).OrderBy(path => path, TraceGraph.Paths).ToArray();
-    if (projects.Length == 0) throw new InvalidDataException("В решении нет проектов C#, F# или Visual Basic.");
+    var projects = Projects(solution);
 
     if (!offline)
     {
@@ -151,10 +186,7 @@ static SolutionReport Analyze(string solution, string package, NuGetVersion? goa
         try
         {
             if (!File.Exists(path)) throw new FileNotFoundException("Файл проекта отсутствует.");
-            var assets = AssetsFileReader.Read(AssetsPath(path));
-            if (assets.ProjectFilePath != null && !TraceGraph.Paths.Equals(Path.GetFullPath(assets.ProjectFilePath), path))
-                throw new InvalidDataException("Файл project.assets.json принадлежит другому проекту.");
-            if (assets.HasRestoreErrors) throw new InvalidDataException("NuGet записал ошибки восстановления в project.assets.json.");
+            var assets = ReadAssets(path);
             var matches = TraceGraph.Find(package, path, assets, goal).ToArray();
             if (matches.Length > 0) found++;
             var group = TraceGraph.Group(Path.GetFileNameWithoutExtension(path));
@@ -170,7 +202,6 @@ static SolutionReport Analyze(string solution, string package, NuGetVersion? goa
     Console.WriteLine($"Проверено проектов: {results.Count}/{projects.Length}. С пакетом: {found}.");
     return new SolutionReport(Path.GetRelativePath(repository ?? directory, solution), results, errors, found);
 }
-static string AssetsPath(string project) => Path.Combine(Path.GetDirectoryName(project)!, "obj", "project.assets.json");
 
 static string FindSolution(string path)
 {
@@ -184,31 +215,6 @@ static string FindSolution(string path)
         0 => throw new ArgumentException($"В папке {path} нет .sln или .slnx."),
         _ => throw new ArgumentException("В папке несколько решений. Укажите путь к нужному файлу.")
     };
-}
-
-static IEnumerable<string> ReadProjects(string solution)
-{
-    if (solution.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
-        return XDocument.Load(solution).Descendants("Project").Select(element => (string?)element.Attribute("Path") ?? "");
-    var pattern = new Regex(@"^\s*Project\s*\([^)]+\)\s*=\s*""[^""]*""\s*,\s*""([^""]+)""");
-    return File.ReadLines(solution).Select(line => pattern.Match(line)).Where(match => match.Success)
-        .Select(match => match.Groups[1].Value);
-}
-
-static void RunDotnet(string solution, string command, params string[] options)
-{
-    Console.WriteLine($"Выполняется dotnet {command} для {solution}");
-    var start = new ProcessStartInfo("dotnet")
-    {
-        WorkingDirectory = Path.GetDirectoryName(solution)!,
-        UseShellExecute = false,
-        ArgumentList = { command, solution }
-    };
-    foreach (var option in options) start.ArgumentList.Add(option);
-    using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить dotnet.");
-    process.WaitForExit();
-    if (process.ExitCode != 0)
-        throw new InvalidOperationException($"dotnet {command} завершился с кодом {process.ExitCode}.");
 }
 
 internal sealed record SolutionReport(string solution, List<object> results, List<string> errors, int found);

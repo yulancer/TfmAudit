@@ -5,7 +5,9 @@ namespace NuGetTrace;
 
 internal static class PackagePin
 {
-    internal static string Edit(string text, string package, NuGetVersion goal)
+    private const string Marker = "pinned versions to fix vulnerabilities";
+
+    internal static string? Edit(string text, string package, NuGetVersion goal)
     {
         var document = XDocument.Parse(text, LoadOptions.PreserveWhitespace);
         var project = document.Root!;
@@ -17,10 +19,24 @@ internal static class PackagePin
                 && a.Value.Equals(package, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (entries.Length == 0)
         {
-            var group = new XElement(ns + "ItemGroup", "\n    ",
-                new XElement(ns + "PackageVersion", new XAttribute("Include", package),
-                    new XAttribute("Version", goal.Original)), "\n  ");
-            project.Add("\n  ", new XComment(" pinned versions to fix vulnerabilities "), "\n  ", group, "\n");
+            var item = new XElement(ns + "PackageVersion", new XAttribute("Include", package),
+                new XAttribute("Version", goal.Original));
+            var markers = project.Nodes().OfType<XComment>().Where(c => c.Value.Trim() == Marker).ToArray();
+            if (markers.Length == 0)
+            {
+                var group = new XElement(ns + "ItemGroup", "\n    ", item, "\n  ");
+                project.Add("\n  ", new XComment($" {Marker} "), "\n  ", group, "\n");
+            }
+            else
+            {
+                var group = markers[0].ElementsAfterSelf().FirstOrDefault();
+                if (markers.Length != 1 || group?.Name != ns + "ItemGroup" || group.Attribute("Condition") != null)
+                    throw new InvalidOperationException("Проверьте секцию закреплённых версий в Directory.Packages.props.");
+                if (group.LastNode is XText tail && string.IsNullOrWhiteSpace(tail.Value))
+                    tail.AddBeforeSelf("\n    ", item);
+                else
+                    group.Add("\n    ", item, "\n  ");
+            }
         }
         else
         {
@@ -30,8 +46,7 @@ internal static class PackagePin
                 entry.AncestorsAndSelf().Any(e => e.Attribute("Condition") != null) ||
                 version == null || !NuGetVersion.TryParse(version.Value, out var current))
                 throw new InvalidOperationException($"Для {package} требуется ручная проверка существующих записей PackageVersion.");
-            if (current.CompareTo(goal) >= 0)
-                throw new InvalidOperationException($"Версия {package} уже равна {current} и не требует повышения до {goal}.");
+            if (current.CompareTo(goal) >= 0) return null;
             version.Value = goal.Original;
         }
 

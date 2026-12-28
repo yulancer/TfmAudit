@@ -6,7 +6,7 @@ namespace NuGetTrace;
 
 internal static class Repository
 {
-    internal static string[] Find(string root, string output)
+    internal static string[] Find(string root, string? output = null)
     {
         var paths = new DirectoryInfo(root).GetDirectories()
             .Where(dir => !dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -14,48 +14,106 @@ internal static class Repository
             .Where(path => Directory.Exists(Path.Combine(path, ".git")) || File.Exists(Path.Combine(path, ".git")))
             .OrderBy(path => path, TraceGraph.Paths).ToArray();
         if (paths.Length == 0) throw new ArgumentException($"В {root} нет дочерних репозиториев Git.");
-        if (paths.Any(path => output.StartsWith(path + Path.DirectorySeparatorChar,
+        if (output != null && paths.Any(path => output.StartsWith(path + Path.DirectorySeparatorChar,
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
             throw new ArgumentException("Сохраните отчёт вне проверяемых репозиториев.");
         return paths;
     }
 
     private const string RemoteMaster = "refs/remotes/origin/master";
-    private const string Branch = "PSBCORP-2556110";
 
-    internal static void Pin(string path, string package, NuGetVersion goal)
+    internal static void ValidateBranch(string folder, string branch)
+    {
+        if (branch.Equals("master", StringComparison.OrdinalIgnoreCase) ||
+            Git(folder, "check-ref-format", "--branch", branch).TrimEnd('\r', '\n') != branch)
+            throw new ArgumentException($"Недопустимое имя новой ветки «{branch}».");
+    }
+
+    internal static bool Pin(string path, string package, NuGetVersion goal, string branch, bool dryRun)
     {
         CheckRoot(path);
         FindProps(path, "HEAD");
+        var plan = Plan(path, package, goal);
+        if (plan == null) return false;
+        var (revision, file, versions) = plan.Value;
         var onMaster = Git(path, "branch", "--show-current").Trim() == "master";
-        if (onMaster && Git(path, "status", "--porcelain").Length != 0)
+        if (onMaster && Git(path, "--no-optional-locks", "status", "--porcelain").Length != 0)
             throw new InvalidOperationException("В master есть незакоммиченные изменения. Сохраните их перед запуском.");
-        var reference = "refs/heads/" + Branch;
-        if (Git(path, "branch", "--list", Branch).Length != 0 ||
+        var reference = "refs/heads/" + branch;
+        if (Git(path, "branch", "--list", branch).Length != 0 ||
             Git(path, "ls-remote", "--heads", "origin", reference).Length != 0)
-            throw new InvalidOperationException($"Ветка {Branch} уже существует локально или в origin.");
+            throw new InvalidOperationException($"Ветка {branch} уже существует локально или в origin.");
+
+        Console.WriteLine($"План для {path}: {package} {string.Join(", ", versions)} → {goal}, {file}, ветка {branch}.");
+        if (dryRun) return true;
 
         var hasMaster = FetchMaster(path);
-        var file = FindProps(path, RemoteMaster);
-        // Проверяем содержимое целевой ветки до сброса изменений и первого push.
-        PackagePin.Edit(Git(path, "show", $"{RemoteMaster}:{file}"), package, goal);
+        if (Git(path, "rev-parse", RemoteMaster).Trim() != revision)
+            throw new InvalidOperationException("Во время проверки изменился origin/master. Повторите запуск.");
         SwitchToMaster(path, hasMaster, !onMaster);
         var fullPath = Path.Combine(path, file);
         if (File.GetAttributes(fullPath).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidOperationException($"Файл {file} является ссылкой.");
         using var reader = new StreamReader(fullPath, new UTF8Encoding(false, true));
-        var edited = PackagePin.Edit(reader.ReadToEnd(), package, goal);
+        var edited = PackagePin.Edit(reader.ReadToEnd(), package, goal)
+            ?? throw new InvalidOperationException("После обновления версия уже не требует повышения.");
         var encoding = reader.CurrentEncoding;
         reader.Close();
 
-        Git(path, "switch", "-c", Branch);
+        Git(path, "switch", "-c", branch);
         Git(path, "push", "--set-upstream", "origin", $"{reference}:{reference}");
-        Console.WriteLine($"Ветка {Branch} опубликована в origin.");
+        Console.WriteLine($"Ветка {branch} опубликована в origin.");
         File.WriteAllText(fullPath, edited, encoding);
-        var message = $"[{Branch}] повышена версия {package} до {goal.Original} для устранения уязвимостей";
+        var message = $"[{branch}] повышена версия {package} до {goal.Original} для устранения уязвимостей";
         Git(path, "commit", "-m", message, "--only", "--", file);
         Git(path, "push", "origin", $"{reference}:{reference}");
         Console.WriteLine($"Опубликован коммит {Git(path, "rev-parse", "--short", "HEAD").Trim()} — {message}");
+        return true;
+    }
+
+    private static (string Revision, string File, string[] Versions)? Plan(string path, string package, NuGetVersion goal)
+    {
+        var origin = Git(path, "remote", "get-url", "origin").TrimEnd('\r', '\n');
+        if (!origin.Contains(':') && !Path.IsPathRooted(origin)) origin = Path.GetFullPath(origin, path);
+        var temp = Path.Combine(Path.GetTempPath(), $"nuget-trace-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temp);
+        try
+        {
+            // FETCH_HEAD и результаты restore остаются за пределами исходной рабочей копии.
+            Git(temp, "init", "--quiet");
+            // Повторно используем локальные объекты Git только для чтения.
+            var objects = Git(path, "rev-parse", "--path-format=absolute", "--git-path", "objects").TrimEnd('\r', '\n');
+            File.WriteAllText(Path.Combine(temp, ".git", "objects", "info", "alternates"), objects + "\n");
+            Git(temp, "fetch", "--no-tags", "--", origin, "refs/heads/master");
+            Git(temp, "checkout", "--detach", "FETCH_HEAD");
+            var revision = Git(temp, "rev-parse", "HEAD").Trim();
+            var file = FindProps(temp, "HEAD");
+            var props = Path.Combine(temp, file);
+            if (File.GetAttributes(props).HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidOperationException($"Файл {file} является ссылкой.");
+            var versions = SolutionFiles.BelowTarget(temp, props, package, goal);
+            if (versions.Length == 0)
+            {
+                Console.WriteLine($"Пропущен {path}: нет версий {package} ниже {goal}.");
+                return null;
+            }
+            if (PackagePin.Edit(File.ReadAllText(props), package, goal) == null)
+                throw new InvalidOperationException($"В CPM уже задана версия не ниже {goal}, но восстановлена более ранняя версия {package}. Проверьте переопределения.");
+            var master = Git(path, "branch", "--list", "--format=%(objectname)", "master").Trim();
+            if (master.Length > 0 && Git(temp, "rev-list", "--max-count=1", master, "--not", revision).Length > 0)
+                throw new InvalidOperationException("В master есть локальные коммиты, отсутствующие в origin/master.");
+            return (revision, file, versions);
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (var file in Directory.EnumerateFiles(temp, "*", options))
+                    if (File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(file, FileAttributes.Normal);
+            }
+            Directory.Delete(temp, true);
+        }
     }
 
     private static string FindProps(string path, string revision)

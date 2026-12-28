@@ -12,7 +12,28 @@ function Invoke-TestGit {
 }
 New-Item -ItemType Directory -Force "$source/src/App" | Out-Null
 Invoke-TestGit init -b master $source
-'<Solution />' | Set-Content "$source/src/App/App.slnx"
+$env:NUGET_PACKAGES = "$work/cache"
+$env:DOTNET_CLI_HOME = "$work/home"
+$env:APPDATA = "$work/settings"
+$env:TMP = $work
+$env:TEMP = $work
+New-Item -ItemType Directory "$work/feed" | Out-Null
+function New-TestPackage($id, $version, $dependencies = '') {
+    $dir = "$work/$id"
+    New-Item -ItemType Directory $dir | Out-Null
+    "<package><metadata><id>$id</id><version>$version</version><authors>Test</authors><description>Тест</description>$dependencies</metadata></package>" |
+        Set-Content "$dir/$id.nuspec"
+    [IO.Compression.ZipFile]::CreateFromDirectory($dir,"$work/feed/$id.$version.nupkg")
+}
+New-TestPackage Example.Core 1.0.0
+New-TestPackage Newtonsoft.Json 13.0.2
+New-TestPackage Example.Parent 1.0.0 '<dependencies><dependency id="Example.Core" version="1.0.0"/><dependency id="Newtonsoft.Json" version="13.0.2"/></dependencies>'
+"<configuration><packageSources><clear/><add key='test' value='$work/feed'/></packageSources></configuration>" |
+    Set-Content "$source/NuGet.Config"
+$tfm = 'net' + (dotnet --version).Split('.')[0] + '.0'
+"<Project Sdk='Microsoft.NET.Sdk'><PropertyGroup><TargetFramework>$tfm</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include='Example.Parent'/></ItemGroup></Project>" |
+    Set-Content "$source/src/App/App.csproj"
+'<Solution><Project Path="App.csproj" /></Solution>' | Set-Content "$source/src/App/App.slnx"
 Invoke-TestGit -C $source add .
 Invoke-TestGit -C $source commit -m 'Создать решение'
 Invoke-TestGit clone $source $clone
@@ -23,7 +44,8 @@ Invoke-TestGit -C $clone switch -c feature
 dotnet $tool Example.Core $clone --pin --target-version 2.3.4
 if ($LASTEXITCODE -ne 1 -or !(Test-Path "$clone/trash")) { throw 'Очистка без CPM.' }
 
-'<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup></Project>' |
+$cpm = '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally><CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled></PropertyGroup><ItemGroup><PackageVersion Include="Example.Parent" Version="1.0.0" /></ItemGroup></Project>'
+$cpm |
     Set-Content "$source/$file"
 Invoke-TestGit -C $source add .
 Invoke-TestGit -C $source commit -m 'Включить CPM'
@@ -45,7 +67,7 @@ if ($history.Count -ne 2 -or $history[1] -ne $master -or
 if ((Invoke-TestGit -C $source log -1 --format=%s $branch) -cne
     "[$branch] повышена версия Example.Core до 2.3.4 для устранения уязвимостей") { throw 'Неверное сообщение коммита.' }
 $xml = (Invoke-TestGit -C $source show "${branch}:$file") -join "`n"
-$entry = ([xml]$xml).Project.ItemGroup.PackageVersion
+$entry = ([xml]$xml).SelectSingleNode('//PackageVersion[@Include="Example.Core"]')
 if (!$xml.Contains('<!-- pinned versions to fix vulnerabilities -->') -or
     $entry.Include -cne 'Example.Core' -or $entry.Version -ne '2.3.4') { throw 'Ошибка в файле CPM.' }
 'сохранить' | Set-Content "$clone/trash"
@@ -55,7 +77,7 @@ if ($LASTEXITCODE -ne 1 -or !(Test-Path "$clone/trash")) { throw 'Повторн
 # Независимая пара репозиториев для запуска из master с существующей записью.
 $second = "$work/second"
 Invoke-TestGit clone --single-branch -b master $source $second
-'<Project><ItemGroup><PackageVersion Include="Newtonsoft.Json" Version="13.0.2" /></ItemGroup></Project>' |
+$cpm.Replace('</Project>', '<!-- pinned versions to fix vulnerabilities --><ItemGroup><PackageVersion Include="Newtonsoft.Json" Version="13.0.2" /></ItemGroup></Project>') |
     Set-Content "$second/$file"
 Invoke-TestGit -C $second commit -am 'Добавить версию пакета'
 $copy = "$work/master"
@@ -63,9 +85,51 @@ Invoke-TestGit clone $second $copy
 Invoke-TestGit -C $copy config user.name Test
 Invoke-TestGit -C $copy config user.email test@example.org
 dotnet $tool Newtonsoft.Json $copy --pin --target-version 13.0.1
-if ($LASTEXITCODE -ne 1) { throw 'Допущено понижение версии.' }
+if ($LASTEXITCODE -or (Invoke-TestGit -C $copy branch --show-current) -ne 'master') { throw 'Допущено понижение версии.' }
 dotnet $tool Newtonsoft.Json $copy --pin --target-version 13.0.4
 if ($LASTEXITCODE) { throw 'Ошибка повышения версии из master.' }
-$items = ([xml](Get-Content -Raw "$copy/$file")).SelectNodes('//PackageVersion')
+$items = ([xml](Get-Content -Raw "$copy/$file")).SelectNodes('//PackageVersion[@Include="Newtonsoft.Json"]')
 if ($items.Count -ne 1 -or $items[0].Version -ne '13.0.4') { throw 'Неверное обновление записи.' }
+$root = "$work/группа"
+$custom = 'fix/TEST-123'
+New-Item -ItemType Directory "$root/обычная папка" -Force | Out-Null
+foreach ($repo in @($source, $second)) {
+    $target = Join-Path $root (Split-Path $repo -Leaf)
+    Invoke-TestGit clone $repo $target
+    Invoke-TestGit -C $target config user.name Test
+    Invoke-TestGit -C $target config user.email test@example.org
+}
+Invoke-TestGit -C "$root/source" switch -c feature
+'сохранить' | Set-Content "$root/source/trash"
+$batch = @($tool, 'Example.Core', '--pin', '--repos-root', $root, '--target-version', '3.0.0')
+dotnet @batch --branch 'bad..name'
+if ($LASTEXITCODE -ne 1 -or !(Test-Path "$root/source/trash")) { throw 'Очистка при неверном имени ветки.' }
+$before = Invoke-TestGit -C "$root/source" show-ref
+$preview = dotnet @batch --branch $custom --dry-run
+if ($LASTEXITCODE -or ($preview -match '^Будет изменён:').Count -ne 2 -or
+    !(Test-Path "$root/source/trash") -or (Test-Path "$root/source/src/App/obj") -or
+    (Compare-Object $before (Invoke-TestGit -C "$root/source" show-ref)) -or
+    (Invoke-TestGit -C $source branch --list $custom)) { throw "Неверный предварительный просмотр: $preview" }
+dotnet $tool Missing.Package "$root/source" --pin --target-version 3.0.0
+if ($LASTEXITCODE -or !(Test-Path "$root/source/trash")) { throw 'Отсутствующий пакет вызвал изменения.' }
+dotnet $tool Example.Core "$root/source" --pin --target-version 1.0.0
+if ($LASTEXITCODE -or !(Test-Path "$root/source/trash")) { throw 'Целевая версия вызвала изменения.' }
+dotnet @batch --branch $custom
+if ($LASTEXITCODE) { throw 'Ошибка группового закрепления.' }
+$result = [xml](Get-Content -Raw "$root/second/$file")
+if ($result.SelectNodes('//comment()').Count -ne 1 -or
+    $result.SelectNodes('//ItemGroup[PackageVersion[@Include="Newtonsoft.Json"]]/PackageVersion[@Include="Example.Core"]').Count -ne 1) {
+    throw 'Второй пакет не добавлен в существующую секцию.'
+}
+foreach ($repo in @($source, $second)) {
+    if ((Invoke-TestGit -C $repo log -1 --format=%s $custom) -cne
+        "[$custom] повышена версия Example.Core до 3.0.0 для устранения уязвимостей") {
+        throw "Ошибка публикации в $repo."
+    }
+}
+Invoke-TestGit init -b master "$root/Bad"
+dotnet @batch --branch fix/TEST-124
+if ($LASTEXITCODE -ne 2 -or (Invoke-TestGit -C "$root/source" branch --show-current) -ne 'fix/TEST-124') {
+    throw 'Ошибка одного репозитория прервала обработку остальных.'
+}
 Write-Output 'Проверки закрепления пакетов пройдены.'
