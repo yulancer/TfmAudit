@@ -12,6 +12,8 @@ const string usage = "nuget-trace <пакет> <папка | файл.sln | фа
 if (args.Length < 2 || args[0] is "--help" or "-h")
 {
     Console.WriteLine(usage);
+    Console.WriteLine("nuget-trace <пакет> <корень репозитория> --pin --target-version <версия>");
+    Console.WriteLine("--pin сбрасывает изменения и удаляет неотслеживаемые файлы при переходе на master, создаёт и публикует ветку PSBCORP-2556110 с правкой Directory.Packages.props.");
     Console.WriteLine("--repos-root требует --target-version. Удаляет изменения и неотслеживаемые файлы в дочерних репозиториях, обновляет master из origin.");
     Console.WriteLine("--target-version задаёт минимальную версию пакета, например 13.0.4.");
     Console.WriteLine("По умолчанию выполняется dotnet restore. --build добавляет сборку, --no-restore читает готовые данные.");
@@ -24,6 +26,7 @@ try
     if (!Regex.IsMatch(package, @"^[\w.-]+$"))
         throw new ArgumentException("Укажите идентификатор пакета NuGet.");
     var offline = false;
+    var pin = false;
     var build = false;
     string? output = null;
     NuGetVersion? goal = null;
@@ -33,6 +36,7 @@ try
     {
         switch (args[i])
         {
+            case "--pin" when !pin: pin = true; break;
             case "--repos-root" when root == null && i + 1 < args.Length: root = args[++i]; break;
             case "--no-restore": offline = true; break;
             case "--build": build = true; break;
@@ -50,6 +54,14 @@ try
         }
     }
     if (offline && build) throw new ArgumentException("Выберите либо --build, либо --no-restore.");
+    if (pin)
+    {
+        if (string.IsNullOrWhiteSpace(input) || !Directory.Exists(input) || goal == null ||
+            root != null || offline || build || output != null)
+            throw new ArgumentException("Для --pin укажите только пакет, корень репозитория и --target-version <версия>.");
+        Repository.Pin(Path.TrimEndingDirectorySeparator(Path.GetFullPath(input)), package, goal);
+        return 0;
+    }
 
     if ((input == null) == (root == null)) throw new ArgumentException(usage);
     if (root != null && (goal == null || offline))
