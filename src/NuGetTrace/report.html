@@ -65,12 +65,13 @@ td button{padding:4px 8px;text-align:left;overflow-wrap:anywhere}
 #navigation{margin-bottom:16px}
 [hidden]{display:none!important}
 </style>
-<main id="overview" hidden>
+<main id="overview" /*OVERVIEW*/>
 <header>
 <div class="brand">NUGET TRACE　 /　 РЕПОЗИТОРИИ</div>
-<h1 id="title"></h1><div id="totals"></div>
+<h1 id="title"><!--TITLE--></h1><div id="totals"><!--TOTALS--></div>
 </header>
-<div class="bar">
+<p id="fallback">Для поиска и просмотра зависимостей откройте исходный HTML-файл в браузере с включённым JavaScript.</p>
+<div class="bar" id="filters" hidden>
 <input type="search" id="repository" placeholder="Поиск по репозиторию" aria-label="Репозиторий">
 <select id="status" aria-label="Состояние">
 <option value="all">Все репозитории</option><option value="below">Ниже цели</option>
@@ -79,11 +80,12 @@ td button{padding:4px 8px;text-align:left;overflow-wrap:anywhere}
 </select>
 </div>
 <div style="overflow-x:auto">
-<table><thead><tr><th>Репозиторий</th><th>Состояние</th><th>Версии ниже цели</th><th>Проектов ниже цели / с пакетом</th></tr></thead>
-<tbody id="summary"></tbody></table>
+<table><thead><tr><th title="По алфавиту внутри каждого состояния">Репозиторий ↑</th><th>Состояние</th><th>Версии ниже цели</th><th>Проектов ниже цели / с пакетом</th></tr></thead>
+<tbody id="summary"><!--ROWS--></tbody></table>
+<p id="empty" hidden>Нет совпадений</p>
 </div>
 </main>
-<main id="detail">
+<main id="detail" /*DETAIL*/>
 <div id="navigation" hidden></div>
 <div id="content">
 <header>
@@ -127,45 +129,24 @@ function overview() {
     const template = byId('content').cloneNode(true);
     byId('detail').hidden = true;
     byId('overview').hidden = false;
-    const rows = report.repositories.map(repo => {
-        const found = new Set(), below = new Set(), versions = new Set();
-        let error = !!repo.errors.length;
-        for (const solution of repo.solutions) {
-            if (solution.errors.length) error = true;
-            for (const project of solution.results) {
-                if (project.matches.length) found.add(project.name);
-                for (const match of project.matches) {
-                    if (match.status === 'unknown') error = true;
-                    if (match.status !== 'below') continue;
-                    below.add(project.name);
-                    versions.add(match.version);
-                }
-            }
-        }
-        const status = below.size ? 'below' : error ? 'error' : found.size ? 'ok' : 'absent';
-        return {repo, found, below, versions, error, status};
-    });
-    const labels = {below:'Обновить', error:'Проверка неполная', ok:'Цель достигнута', absent:'Нет пакета'};
-    const rank = row => Object.keys(labels).indexOf(row.status);
-    rows.sort((a,b) => rank(a)-rank(b) || b.below.size-a.below.size);
-    byId('totals').textContent = 'Репозиториев — ' + rows.length + '　 Ниже цели — ' +
-        rows.filter(r => r.below.size).length + '　 С ошибками — ' + rows.filter(r => r.error).length;
-    function draw() {
-        const body = byId('summary'), filter = byId('status').value;
-        body.replaceChildren();
-        for (const row of rows) {
-            if (filter !== 'all' && filter !== row.status && !(filter === 'error' && row.error)) continue;
-            if (!row.repo.name.toLowerCase().includes(byId('repository').value.trim().toLowerCase())) continue;
-            const tr = add(body,'tr');
-            add(add(tr,'td'),'button',row.repo.name).onclick = () => openRepo(row);
-            const state = add(tr,'td',labels[row.status],row.error || row.below.size ? 'warn' : '');
-            if (row.error && row.below.size) add(state,'div','Проверка неполная');
-            add(tr,'td',[...row.versions].join(', ') || '—');
-            add(tr,'td',row.repo.solutions.length ? row.below.size + ' / ' + row.found.size : '—');
-        }
-        if (!body.children.length) add(add(body,'tr'),'td','Нет совпадений').colSpan = 4;
+    const rows = Array.from(byId('summary').rows);
+    for (const tr of rows) {
+        const repo = report.repositories[Number(tr.dataset.index)];
+        const cell = tr.cells[0];
+        cell.replaceChildren();
+        add(cell,'button',repo.name).onclick = () => openRepo(repo, tr.dataset.status === 'below');
     }
-    function openRepo({repo,below}) {
+    function draw() {
+        const filter = byId('status').value;
+        const query = byId('repository').value.trim().toLowerCase();
+        for (const tr of rows) {
+            const matches = filter === 'all' || filter === tr.dataset.status ||
+                (filter === 'error' && tr.hasAttribute('data-error'));
+            tr.hidden = !matches || !tr.cells[0].textContent.toLowerCase().includes(query);
+        }
+        byId('empty').hidden = rows.some(tr => !tr.hidden);
+    }
+    function openRepo(repo, below) {
         const position = window.scrollY;
         byId('overview').hidden = true;
         byId('detail').hidden = false;
@@ -193,9 +174,9 @@ function overview() {
             byId('content').hidden = !solution;
             if (!solution) return;
             byId('below').checked = solution.results.some(p => p.matches.some(m => m.status === 'below'));
-            showSolution({...solution, package:report.package, goal:report.goal});
+            showSolution({...solution, package:report.package, goal:report.goal, offline:report.offline});
         }
-        if (below.size) choices.selectedIndex = repo.solutions.findIndex(s =>
+        if (below) choices.selectedIndex = repo.solutions.findIndex(s =>
             s.results.some(p => p.matches.some(m => m.status === 'below')));
         choices.onchange = select;
         select();
@@ -203,6 +184,8 @@ function overview() {
     }
     byId('repository').oninput = byId('status').onchange = draw;
     draw();
+    byId('filters').hidden = false;
+    byId('fallback').hidden = true;
 }
 
 function showSolution(data) {

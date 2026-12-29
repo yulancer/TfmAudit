@@ -4,6 +4,11 @@ using TfmAudit.NuGet;
 
 namespace NuGetTrace;
 
+internal sealed record MergeRequestOptions(string Milestone, string Label)
+{
+    internal const string Description = "+semver: hotfix";
+}
+
 internal static class Repository
 {
     internal static string[] Find(string root, string? output = null)
@@ -29,7 +34,8 @@ internal static class Repository
             throw new ArgumentException($"Недопустимое имя новой ветки «{branch}».");
     }
 
-    internal static bool Pin(string path, string package, NuGetVersion goal, string branch, bool dryRun)
+    internal static bool Pin(string path, string package, NuGetVersion goal, string branch, bool dryRun,
+        MergeRequestOptions? mr)
     {
         CheckRoot(path);
         FindProps(path, "HEAD");
@@ -45,6 +51,8 @@ internal static class Repository
             throw new InvalidOperationException($"Ветка {branch} уже существует локально или в origin.");
 
         Console.WriteLine($"План для {path}: {package} {string.Join(", ", versions)} → {goal}, {file}, ветка {branch}.");
+        if (mr != null)
+            Console.WriteLine($"MR {branch} → master, описание «{MergeRequestOptions.Description}», milestone «{mr.Milestone}», метка «{mr.Label}».");
         if (dryRun) return true;
 
         var hasMaster = FetchMaster(path);
@@ -66,7 +74,16 @@ internal static class Repository
         File.WriteAllText(fullPath, edited, encoding);
         var message = $"[{branch}] повышена версия {package} до {goal.Original} для устранения уязвимостей";
         Git(path, "commit", "-m", message, "--only", "--", file);
-        Git(path, "push", "origin", $"{reference}:{reference}");
+        if (mr == null)
+            Git(path, "push", "origin", $"{reference}:{reference}");
+        else
+        {
+            Git(path, "push", "--push-option=merge_request.create", "--push-option=merge_request.target=master",
+                $"--push-option=merge_request.description={MergeRequestOptions.Description}",
+                $"--push-option=merge_request.milestone={mr.Milestone}",
+                $"--push-option=merge_request.label={mr.Label}", "origin", $"{reference}:{reference}");
+            Console.WriteLine($"Запрос на создание MR для {branch} отправлен в GitLab.");
+        }
         Console.WriteLine($"Опубликован коммит {Git(path, "rev-parse", "--short", "HEAD").Trim()} — {message}");
         return true;
     }
@@ -209,6 +226,10 @@ internal static class Repository
         var message = error.GetAwaiter().GetResult().Trim();
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Ошибка git {arguments[0]} ({process.ExitCode}). {message}");
+        // GitLab возвращает ссылку на MR и предупреждения через stderr даже при успешном push.
+        if (arguments[0] == "push")
+            foreach (var line in message.Split('\n').Where(line => line.StartsWith("remote:", StringComparison.Ordinal)))
+                Console.WriteLine(line.TrimEnd());
         return output;
     }
 }

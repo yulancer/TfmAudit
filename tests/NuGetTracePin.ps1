@@ -105,7 +105,11 @@ $batch = @($tool, 'Example.Core', '--pin', '--repos-root', $root, '--target-vers
 dotnet @batch --branch 'bad..name'
 if ($LASTEXITCODE -ne 1 -or !(Test-Path "$root/source/trash")) { throw 'Очистка при неверном имени ветки.' }
 $before = Invoke-TestGit -C "$root/source" show-ref
-$preview = dotnet @batch --branch $custom --dry-run
+$mr = @('--create-mr', '--milestone', 'Release_2027.02.21', '--label', 'alpha team')
+dotnet @batch --create-mr --milestone 'Release_2027.02.21'
+if ($LASTEXITCODE -ne 1 -or !(Test-Path "$root/source/trash")) { throw 'Принят неполный набор параметров MR.' }
+$preview = dotnet @batch --branch $custom --dry-run @mr
+if (($preview -match '^MR .*Release_2027\.02\.21.*alpha team').Count -ne 2) { throw "Неверный план MR: $preview" }
 if ($LASTEXITCODE -or ($preview -match '^Будет изменён:').Count -ne 2 -or
     !(Test-Path "$root/source/trash") -or (Test-Path "$root/source/src/App/obj") -or
     (Compare-Object $before (Invoke-TestGit -C "$root/source" show-ref)) -or
@@ -114,7 +118,20 @@ dotnet $tool Missing.Package "$root/source" --pin --target-version 3.0.0
 if ($LASTEXITCODE -or !(Test-Path "$root/source/trash")) { throw 'Отсутствующий пакет вызвал изменения.' }
 dotnet $tool Example.Core "$root/source" --pin --target-version 1.0.0
 if ($LASTEXITCODE -or !(Test-Path "$root/source/trash")) { throw 'Целевая версия вызвала изменения.' }
-dotnet @batch --branch $custom
+# Локальный сервер записывает параметры каждого push в порядке получения.
+foreach ($repo in @($source, $second)) {
+    Invoke-TestGit -C $repo config receive.advertisePushOptions true
+    $hook = @'
+#!/bin/sh
+printf '%s\n' "$GIT_PUSH_OPTION_COUNT" >> options.log
+if test "$GIT_PUSH_OPTION_COUNT" = 5; then
+    printf '%s\n' "$GIT_PUSH_OPTION_0" "$GIT_PUSH_OPTION_1" "$GIT_PUSH_OPTION_2" "$GIT_PUSH_OPTION_3" "$GIT_PUSH_OPTION_4" >> options.log
+fi
+'@
+    $hook.Replace("`r", '') | Set-Content -NoNewline -Encoding utf8NoBOM "$repo/.git/hooks/post-receive"
+    if (!$IsWindows) { chmod +x "$repo/.git/hooks/post-receive" }
+}
+dotnet @batch --branch $custom @mr
 if ($LASTEXITCODE) { throw 'Ошибка группового закрепления.' }
 $result = [xml](Get-Content -Raw "$root/second/$file")
 if ($result.SelectNodes('//comment()').Count -ne 1 -or
@@ -122,6 +139,12 @@ if ($result.SelectNodes('//comment()').Count -ne 1 -or
     throw 'Второй пакет не добавлен в существующую секцию.'
 }
 foreach ($repo in @($source, $second)) {
+    $expected = @('0', '5', 'merge_request.create', 'merge_request.target=master',
+        'merge_request.description=+semver: hotfix', 'merge_request.milestone=Release_2027.02.21',
+        'merge_request.label=alpha team')
+    if (((Get-Content "$repo/.git/options.log") -join '|') -cne ($expected -join '|')) {
+        throw "Неверные параметры создания MR в $repo."
+    }
     if ((Invoke-TestGit -C $repo log -1 --format=%s $custom) -cne
         "[$custom] повышена версия Example.Core до 3.0.0 для устранения уязвимостей") {
         throw "Ошибка публикации в $repo."

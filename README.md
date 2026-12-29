@@ -1,5 +1,33 @@
 # tfm-audit
 
+## Отчёт по локальным репозиториям
+
+```powershell
+nuget-trace Newtonsoft.Json --repos-root C:\Projects\PSB --target-version 13.0.4 --no-restore
+```
+
+Для каждого дочернего репозитория NuGetTrace получает список отслеживаемых решений через
+`git ls-files` и читает существующие `obj/project.assets.json`. Обращений к `origin`,
+переключения веток, очистки рабочих копий, восстановления пакетов и сборки нет.
+Версии отражают последнее восстановление и могут отличаться от текущих настроек проектов.
+Если данные проекта отсутствуют или повреждены, программа отмечает ошибку, сохраняет
+отчёт по доступным данным и возвращает код 2. Для сохранения в другой файл добавьте
+`--output C:\Reports\local.html`.
+
+## Обновление HTML-отчёта NuGetTrace без повторной проверки
+
+```powershell
+nuget-trace --refresh-report .\nuget-trace-Newtonsoft.Json.html
+```
+
+Команда читает встроенные данные исходного HTML и записывает рядом файл
+`nuget-trace-Newtonsoft.Json.refreshed.html`. Версии остаются на момент проверки.
+Git и восстановление пакетов не запускаются. Если просмотрщик удалил блок
+`<script id="data" type="application/json">`, используйте исходный файл NuGetTrace.
+
+Сводка по репозиториям видна без JavaScript. Для поиска, фильтров и перехода к
+зависимостям откройте исходный или обновлённый файл в браузере с JavaScript.
+
 ## Закрепление версии пакета через NuGetTrace
 
 Из корня TfmAudit выполните команду, подставив путь к корню целевого Git-репозитория.
@@ -45,6 +73,23 @@ dotnet run --project src/NuGetTrace -- Newtonsoft.Json --repos-root C:\Projects\
 с явной версией в атрибуте `Version` программа обновляет без дублирования.
 Версии не понижаются. Режим не меняет настройки CPM.
 Для транзитивных зависимостей проверьте, включён ли `CentralPackageTransitivePinningEnabled`.
+
+### Создание Merge Request в GitLab
+
+```powershell
+nuget-trace Newtonsoft.Json --repos-root C:\Projects\PSB --pin --target-version 13.0.4 --branch PSBCORP-2556110 --create-mr --milestone "Release_2027.02.21" --label "alpha" --dry-run
+```
+
+Для публикации уберите `--dry-run`. Для одного репозитория замените `--repos-root C:\Projects\PSB`
+путём к его корню. Все три параметра `--create-mr`, `--milestone` и `--label` указываются вместе.
+Без них публикация проходит без запроса на MR.
+
+При отправке коммита NuGetTrace запрашивает создание MR из рабочей ветки в `master`
+с описанием `+semver: hotfix`. Укажите название существующего milestone. Если метка
+отсутствует, GitLab может создать её. Используются [параметры git push](https://docs.gitlab.com/topics/git/commit/#push-options-for-merge-requests)
+и текущая авторизация Git. Отдельный токен API не требуется.
+В консоли выводятся сообщения сервера, включая ссылку на MR, если GitLab её вернул.
+Счётчик публикаций учитывает успешные push. Создание MR и назначение полей через API не проверяются.
 
 ## Назначение tfm-audit
 

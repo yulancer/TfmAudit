@@ -7,16 +7,19 @@ using static NuGetTrace.SolutionFiles;
 
 Console.OutputEncoding = Encoding.UTF8;
 const string defaultBranch = "PSBCORP-2556110";
-const string pinUsage = "nuget-trace <пакет> <корень репозитория | --repos-root папка> --pin --target-version <версия> [--branch имя] [--dry-run]";
+const string pinUsage = "nuget-trace <пакет> <корень репозитория | --repos-root папка> --pin --target-version <версия> [--branch имя] [--dry-run] [--create-mr --milestone имя --label метка]";
 const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx | --repos-root папка> [--target-version версия] [--output отчёт.html] [--build | --no-restore]";
 if (args.Length < 2 || args[0] is "--help" or "-h")
 {
     Console.WriteLine(usage);
     Console.WriteLine(pinUsage);
+    Console.WriteLine("--create-mr запрашивает при публикации коммита создание MR в master с описанием «+semver: hotfix». Укажите --milestone и --label по имени.");
+    Console.WriteLine("nuget-trace --refresh-report отчёт.html — создать обновлённую копию отчёта без Git и restore.");
     Console.WriteLine("--pin --dry-run показывает план по результатам restore во временной копии origin/master. Исходные репозитории не изменяются.");
     Console.WriteLine("--pin сбрасывает изменения и удаляет неотслеживаемые файлы при переходе на master, создаёт и публикует ветку с правкой Directory.Packages.props.");
     Console.WriteLine($"--branch задаёт имя ветки и префикс коммита для --pin. По умолчанию {defaultBranch}.");
-    Console.WriteLine("--repos-root требует --target-version. Удаляет изменения и неотслеживаемые файлы в дочерних репозиториях, обновляет master из origin.");
+    Console.WriteLine("--repos-root требует --target-version. По умолчанию удаляет изменения и неотслеживаемые файлы, обновляет master из origin.");
+    Console.WriteLine("--repos-root с --no-restore читает локальные решения и project.assets.json без обновления репозиториев, восстановления и сборки.");
     Console.WriteLine("--target-version задаёт минимальную версию пакета, например 13.0.4.");
     Console.WriteLine("По умолчанию выполняется dotnet restore. --build добавляет сборку, --no-restore читает готовые данные.");
     return args.FirstOrDefault() is "--help" or "-h" ? 0 : 1;
@@ -24,12 +27,21 @@ if (args.Length < 2 || args[0] is "--help" or "-h")
 
 try
 {
+    if (args[0] == "--refresh-report")
+    {
+        if (args.Length != 2) throw new ArgumentException("Укажите один файл после --refresh-report.");
+        HtmlReport.Refresh(Path.GetFullPath(args[1]));
+        return 0;
+    }
     var package = args[0].Trim();
     if (!Regex.IsMatch(package, @"^[\w.-]+$"))
         throw new ArgumentException("Укажите идентификатор пакета NuGet.");
     var offline = false;
     var pin = false;
     var dryRun = false;
+    var createMr = false;
+    string? milestone = null;
+    string? label = null;
     string? branch = null;
     var build = false;
     string? output = null;
@@ -42,6 +54,11 @@ try
         {
             case "--pin" when !pin: pin = true; break;
             case "--dry-run" when !dryRun: dryRun = true; break;
+            case "--create-mr" when !createMr: createMr = true; break;
+            case "--milestone" when milestone == null: milestone = ReadMrValue(args, ref i); break;
+            case "--label" when label == null: label = ReadMrValue(args, ref i); break;
+            case "--create-mr" or "--milestone" or "--label":
+                throw new ArgumentException($"Укажите {args[i]} только один раз.");
             case "--branch" when branch == null && i + 1 < args.Length && !args[i + 1].StartsWith("-"):
                 branch = args[++i];
                 break;
@@ -63,6 +80,13 @@ try
         }
     }
     if (offline && build) throw new ArgumentException("Выберите либо --build, либо --no-restore.");
+    MergeRequestOptions? mr = null;
+    if (createMr || milestone != null || label != null)
+    {
+        if (!pin || !createMr || milestone == null || label == null)
+            throw new ArgumentException("Для создания MR укажите вместе --pin, --create-mr, --milestone <имя> и --label <метка>.");
+        mr = new MergeRequestOptions(milestone, label);
+    }
     if (pin)
     {
         if ((input == null) == (root == null) || !Directory.Exists(input ?? root) ||
@@ -73,7 +97,7 @@ try
         Repository.ValidateBranch(folder, branch);
         if (root == null)
         {
-            Repository.Pin(folder, package, goal, branch, dryRun);
+            Repository.Pin(folder, package, goal, branch, dryRun, mr);
             return 0;
         }
 
@@ -85,7 +109,7 @@ try
             Console.WriteLine($"Проверка {package} в {path}");
             try
             {
-                if (Repository.Pin(path, package, goal, branch, dryRun)) changed.Add(path);
+                if (Repository.Pin(path, package, goal, branch, dryRun, mr)) changed.Add(path);
             }
             catch (Exception error)
             {
@@ -102,8 +126,8 @@ try
     if (branch != null) throw new ArgumentException("--branch доступен только с --pin.");
 
     if ((input == null) == (root == null)) throw new ArgumentException(usage);
-    if (root != null && (goal == null || offline))
-        throw new ArgumentException("Для --repos-root требуется --target-version и восстановление пакетов без --no-restore.");
+    if (root != null && goal == null)
+        throw new ArgumentException("Для --repos-root требуется --target-version.");
 
     var solution = input == null ? null : FindSolution(Path.GetFullPath(input));
     var directory = solution == null ? Path.GetFullPath(root!) : Path.GetDirectoryName(solution)!;
@@ -124,12 +148,17 @@ try
     {
         var repositories = Repository.Find(directory, output)
             .Select(path => new RepositoryReport(Path.GetFileName(path))).ToArray();
-        // Межпроектные ссылки могут вести в соседние рабочие копии.
-        foreach (var report in repositories)
+        if (offline)
+            Console.WriteLine("Чтение локальных project.assets.json без обновления репозиториев и восстановления пакетов.");
+        else
         {
-            Console.WriteLine($"Обновление репозитория {report.name}");
-            try { Repository.Update(Path.Combine(directory, report.name)); }
-            catch (Exception error) { report.AddError(error.Message); }
+            // Межпроектные ссылки могут вести в соседние рабочие копии.
+            foreach (var report in repositories)
+            {
+                Console.WriteLine($"Обновление репозитория {report.name}");
+                try { Repository.Update(Path.Combine(directory, report.name)); }
+                catch (Exception error) { report.AddError(error.Message); }
+            }
         }
         foreach (var report in repositories.Where(r => r.errors.Count == 0))
         {
@@ -139,7 +168,7 @@ try
             {
                 foreach (var file in Repository.Solutions(path))
                 {
-                    try { report.solutions.Add(Analyze(file, package, goal, false, build, path)); }
+                    try { report.solutions.Add(Analyze(file, package, goal, offline, build, path)); }
                     catch (Exception error) { report.AddError($"{Path.GetRelativePath(path, file)} — {error.Message}"); }
                 }
                 if (report.solutions.Count == 0 && report.errors.Count == 0)
@@ -147,22 +176,28 @@ try
             }
             catch (Exception error) { report.AddError(error.Message); }
         }
-        data = new { package, goal = goal!.Original, repositories };
+        data = new { package, goal = goal!.Original, offline, repositories };
         var failed = repositories.Count(r => r.errors.Count > 0 || r.solutions.Any(s => s.errors.Count > 0));
         Console.WriteLine($"Репозиториев: {repositories.Length}. С ошибками: {failed}.");
         incomplete = failed > 0;
     }
 
-    using var reader = new StreamReader(typeof(TraceGraph).Assembly.GetManifestResourceStream("NuGetTrace.report.html")!);
-    Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-    File.WriteAllText(output, reader.ReadToEnd().Replace("/*DATA*/", JsonSerializer.Serialize(data)));
-    Console.WriteLine($"Отчёт: {output}");
+    HtmlReport.Write(output, JsonSerializer.SerializeToElement(data));
     return incomplete ? 2 : 0;
 }
 catch (Exception error)
 {
     Console.Error.WriteLine($"Ошибка nuget-trace: {error.Message}");
     return 1;
+}
+
+static string ReadMrValue(string[] arguments, ref int index)
+{
+    var option = arguments[index];
+    if (++index >= arguments.Length || arguments[index].StartsWith("--") ||
+        string.IsNullOrWhiteSpace(arguments[index]) || arguments[index].Any(char.IsControl))
+        throw new ArgumentException($"Для {option} требуется непустое имя в одну строку.");
+    return arguments[index].Trim();
 }
 
 static SolutionReport Analyze(string solution, string package, NuGetVersion? goal, bool offline, bool build, string? repository = null)
@@ -186,6 +221,8 @@ static SolutionReport Analyze(string solution, string package, NuGetVersion? goa
         try
         {
             if (!File.Exists(path)) throw new FileNotFoundException("Файл проекта отсутствует.");
+            if (offline && !File.Exists(AssetsPath(path)))
+                throw new FileNotFoundException("Нет obj/project.assets.json. В режиме --no-restore пакеты не восстанавливаются.");
             var assets = ReadAssets(path);
             var matches = TraceGraph.Find(package, path, assets, goal).ToArray();
             if (matches.Length > 0) found++;

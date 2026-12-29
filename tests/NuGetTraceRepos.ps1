@@ -58,11 +58,55 @@ if ($data.repositories.Count -ne 2 -or !$data.repositories[0].errors.Count -or
     $data.repositories[1].solutions[0].results[0].matches[0].status -ne 'below') {
     throw 'Неверная сводка репозиториев.'
 }
+$static = [regex]::Replace($html, '(?s)<script.*?</script>', '')
+if (!$static.Contains('<main id="overview">') -or !$static.Contains('<main id="detail" hidden>') -or
+    !$static.Contains('<td>Service</td>') -or $static.IndexOf('<td>Service</td>') -ge $static.IndexOf('<td>Bad</td>') -or
+    !$static.Contains('Репозиториев — 2') -or !$static.Contains('<td>1.0.0</td>')) {
+    throw 'Без JavaScript не видна сводка или нарушен порядок статусов.'
+}
+$static | Set-Content "$work/empty.html"
+dotnet $tool --refresh-report "$work/empty.html"
+if ($LASTEXITCODE -ne 1 -or (Test-Path "$work/empty.refreshed.html")) { throw 'Принят отчёт без данных.' }
+$data.repositories = @($data.repositories[1], $data.repositories[1].PSObject.Copy(), $data.repositories[0])
+$data.repositories[1].name = 'alpha & beta'
+$json = $data | ConvertTo-Json -Depth 50 -Compress
+'<script id="data" type="application/json">' + $json + '</script>' | Set-Content "$work/old.html"
+dotnet $tool --refresh-report "$work/old.html"
+if ($LASTEXITCODE) { throw 'Не удалось обновить отчёт из встроенных данных.' }
+$updated = Get-Content -Raw "$work/old.refreshed.html"
+if (!$updated.Contains('<td>alpha &amp; beta</td>') -or
+    $updated.IndexOf('<td>alpha &amp; beta</td>') -ge $updated.IndexOf('<td>Service</td>')) {
+    throw 'Нарушена сортировка репозиториев по алфавиту.'
+}
 Invoke-TestGit -C "$root/Bad" remote add origin $source
 Invoke-TestGit -C "$root/Bad" switch -c feature
 Invoke-TestGit -C "$root/Bad" branch -d master
 dotnet $tool Trace.Sample --repos-root $root --target-version 1.0 --output "$work/result.html"
 if ($LASTEXITCODE -ne 0 -or (git -C "$root/Bad" branch --show-current) -ne 'master' -or
     !(Test-Path "$work/result.html")) { throw 'Не удалось создать master из origin/master.' }
+# Локальный отчёт должен работать без origin и сохранять рабочую копию.
+Invoke-TestGit -C $clone remote remove origin
+Invoke-TestGit -C $clone switch -c local-report
+'<!-- локальная правка -->' | Add-Content "$clone/src/App.csproj"
+Invoke-TestGit -C $clone add src/App.csproj
+'сохранить' | Set-Content "$clone/local.txt"
+$assets = "$clone/src/obj/project.assets.json"
+$stamp = (Get-Item $assets).LastWriteTimeUtc
+$localArgs = @($tool, 'Trace.Sample', '--repos-root', $root, '--target-version', '2.0', '--no-restore', '--output', "$work/local.html")
+dotnet @localArgs
+if ($LASTEXITCODE -ne 0 -or (Invoke-TestGit -C $clone branch --show-current) -ne 'local-report' -or
+    !(Test-Path "$clone/local.txt") -or !(Invoke-TestGit -C $clone diff --cached --name-only) -or
+    (Get-Item $assets).LastWriteTimeUtc -ne $stamp) { throw 'Изменена рабочая копия или повторно запущен restore.' }
+$local = Get-Content -Raw "$work/local.html"
+if (!$local.Contains('Локальные данные без восстановления') -or !$local.Contains('Ниже цели — 2')) {
+    throw 'Неверная сводка по локальным данным.'
+}
+Rename-Item -LiteralPath $assets -NewName 'saved.assets.json'
+dotnet @localArgs
+if ($LASTEXITCODE -ne 2 -or (Test-Path $assets)) { throw 'Не обработано отсутствие project.assets.json.' }
+$partial = Get-Content -Raw "$work/local.html"
+if (!$partial.Contains('Ниже цели — 1') -or !$partial.Contains('С ошибками — 1')) {
+    throw 'Потеряны результаты других репозиториев.'
+}
 Write-Host 'Проверка репозиториев пройдена.'
 exit 0
