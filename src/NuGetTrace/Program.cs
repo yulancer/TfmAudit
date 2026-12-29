@@ -7,13 +7,13 @@ using static NuGetTrace.SolutionFiles;
 
 Console.OutputEncoding = Encoding.UTF8;
 const string defaultBranch = "PSBCORP-2556110";
-const string pinUsage = "nuget-trace <пакет> <корень репозитория | --repos-root папка> --pin --target-version <версия> [--branch имя] [--dry-run] [--create-mr --milestone имя --label метка]";
+const string pinUsage = "nuget-trace <пакет> <корень репозитория | --repos-root папка> --pin --target-version <версия> [--branch имя] [--dry-run] [--create-mr [--milestone имя] [--label метка]]";
 const string usage = "nuget-trace <пакет> <папка | файл.sln | файл.slnx | --repos-root папка> [--target-version версия] [--output отчёт.html] [--build | --no-restore]";
 if (args.Length < 2 || args[0] is "--help" or "-h")
 {
     Console.WriteLine(usage);
     Console.WriteLine(pinUsage);
-    Console.WriteLine("--create-mr запрашивает при публикации коммита создание MR в master с описанием «+semver: hotfix». Укажите --milestone и --label по имени.");
+    Console.WriteLine("--create-mr запрашивает при публикации коммита создание MR в master с описанием «+semver: hotfix». Параметры --milestone и --label необязательны и независимы.");
     Console.WriteLine("nuget-trace --refresh-report отчёт.html — создать обновлённую копию отчёта без Git и restore.");
     Console.WriteLine("--pin --dry-run показывает план по результатам restore во временной копии origin/master. Исходные репозитории не изменяются.");
     Console.WriteLine("--pin сбрасывает изменения и удаляет неотслеживаемые файлы при переходе на master, создаёт и публикует ветку с правкой Directory.Packages.props.");
@@ -83,8 +83,8 @@ try
     MergeRequestOptions? mr = null;
     if (createMr || milestone != null || label != null)
     {
-        if (!pin || !createMr || milestone == null || label == null)
-            throw new ArgumentException("Для создания MR укажите вместе --pin, --create-mr, --milestone <имя> и --label <метка>.");
+        if (!pin || !createMr)
+            throw new ArgumentException("Для создания MR и указания его параметров нужны --pin и --create-mr.");
         mr = new MergeRequestOptions(milestone, label);
     }
     if (pin)

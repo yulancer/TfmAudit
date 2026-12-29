@@ -106,8 +106,8 @@ dotnet @batch --branch 'bad..name'
 if ($LASTEXITCODE -ne 1 -or !(Test-Path "$root/source/trash")) { throw 'Очистка при неверном имени ветки.' }
 $before = Invoke-TestGit -C "$root/source" show-ref
 $mr = @('--create-mr', '--milestone', 'Release_2027.02.21', '--label', 'alpha team')
-dotnet @batch --create-mr --milestone 'Release_2027.02.21'
-if ($LASTEXITCODE -ne 1 -or !(Test-Path "$root/source/trash")) { throw 'Принят неполный набор параметров MR.' }
+dotnet @batch --milestone 'Release_2027.02.21'
+if ($LASTEXITCODE -ne 1 -or !(Test-Path "$root/source/trash")) { throw 'Принят milestone без --create-mr.' }
 $preview = dotnet @batch --branch $custom --dry-run @mr
 if (($preview -match '^MR .*Release_2027\.02\.21.*alpha team').Count -ne 2) { throw "Неверный план MR: $preview" }
 if ($LASTEXITCODE -or ($preview -match '^Будет изменён:').Count -ne 2 -or
@@ -124,9 +124,9 @@ foreach ($repo in @($source, $second)) {
     $hook = @'
 #!/bin/sh
 printf '%s\n' "$GIT_PUSH_OPTION_COUNT" >> options.log
-if test "$GIT_PUSH_OPTION_COUNT" = 5; then
-    printf '%s\n' "$GIT_PUSH_OPTION_0" "$GIT_PUSH_OPTION_1" "$GIT_PUSH_OPTION_2" "$GIT_PUSH_OPTION_3" "$GIT_PUSH_OPTION_4" >> options.log
-fi
+for option in "$GIT_PUSH_OPTION_0" "$GIT_PUSH_OPTION_1" "$GIT_PUSH_OPTION_2" "$GIT_PUSH_OPTION_3" "$GIT_PUSH_OPTION_4"; do
+    if test -n "$option"; then printf '%s\n' "$option" >> options.log; fi
+done
 '@
     $hook.Replace("`r", '') | Set-Content -NoNewline -Encoding utf8NoBOM "$repo/.git/hooks/post-receive"
     if (!$IsWindows) { chmod +x "$repo/.git/hooks/post-receive" }
@@ -148,6 +148,19 @@ foreach ($repo in @($source, $second)) {
     if ((Invoke-TestGit -C $repo log -1 --format=%s $custom) -cne
         "[$custom] повышена версия Example.Core до 3.0.0 для устранения уязвимостей") {
         throw "Ошибка публикации в $repo."
+    }
+}
+foreach ($case in @(
+    @{ Branch = 'mr-basic'; Options = @(); Extra = @() }
+    @{ Branch = 'mr-milestone'; Options = @('--milestone','Release_2027.02.21'); Extra = @('merge_request.milestone=Release_2027.02.21') }
+    @{ Branch = 'mr-label'; Options = @('--label','alpha'); Extra = @('merge_request.label=alpha') }
+)) {
+    $options = $case.Options
+    dotnet $tool Example.Core "$root/source" --pin --target-version 3.0.0 --branch $case.Branch --create-mr @options
+    $count = 3 + $case.Extra.Count
+    $wanted = @('0', $count) + $expected[2..4] + $case.Extra
+    if ($LASTEXITCODE -or ((Get-Content "$source/.git/options.log" -Tail $wanted.Count) -join '|') -cne ($wanted -join '|')) {
+        throw "Неверные параметры MR для $($case.Branch)."
     }
 }
 Invoke-TestGit init -b master "$root/Bad"

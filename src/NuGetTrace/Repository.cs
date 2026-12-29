@@ -4,7 +4,7 @@ using TfmAudit.NuGet;
 
 namespace NuGetTrace;
 
-internal sealed record MergeRequestOptions(string Milestone, string Label)
+internal sealed record MergeRequestOptions(string? Milestone, string? Label)
 {
     internal const string Description = "+semver: hotfix";
 }
@@ -52,7 +52,9 @@ internal static class Repository
 
         Console.WriteLine($"План для {path}: {package} {string.Join(", ", versions)} → {goal}, {file}, ветка {branch}.");
         if (mr != null)
-            Console.WriteLine($"MR {branch} → master, описание «{MergeRequestOptions.Description}», milestone «{mr.Milestone}», метка «{mr.Label}».");
+            Console.WriteLine($"MR {branch} → master, описание «{MergeRequestOptions.Description}»" +
+                (mr.Milestone == null ? "" : $", milestone «{mr.Milestone}»") +
+                (mr.Label == null ? "" : $", метка «{mr.Label}»") + ".");
         if (dryRun) return true;
 
         var hasMaster = FetchMaster(path);
@@ -78,10 +80,16 @@ internal static class Repository
             Git(path, "push", "origin", $"{reference}:{reference}");
         else
         {
-            Git(path, "push", "--push-option=merge_request.create", "--push-option=merge_request.target=master",
-                $"--push-option=merge_request.description={MergeRequestOptions.Description}",
-                $"--push-option=merge_request.milestone={mr.Milestone}",
-                $"--push-option=merge_request.label={mr.Label}", "origin", $"{reference}:{reference}");
+            var push = new List<string>
+            {
+                "push", "--push-option=merge_request.create", "--push-option=merge_request.target=master",
+                $"--push-option=merge_request.description={MergeRequestOptions.Description}"
+            };
+            if (mr.Milestone != null) push.Add($"--push-option=merge_request.milestone={mr.Milestone}");
+            if (mr.Label != null) push.Add($"--push-option=merge_request.label={mr.Label}");
+            push.Add("origin");
+            push.Add($"{reference}:{reference}");
+            Git(path, push.ToArray());
             Console.WriteLine($"Запрос на создание MR для {branch} отправлен в GitLab.");
         }
         Console.WriteLine($"Опубликован коммит {Git(path, "rev-parse", "--short", "HEAD").Trim()} — {message}");
