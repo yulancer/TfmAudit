@@ -8,6 +8,20 @@ namespace NuGetTrace;
 
 internal static class SolutionFiles
 {
+    internal static string FindSolution(string path)
+    {
+        bool IsSolution(string file) => Path.GetExtension(file).ToLowerInvariant() is ".sln" or ".slnx";
+        if (File.Exists(path) && IsSolution(path)) return path;
+        if (!Directory.Exists(path)) throw new ArgumentException($"Решение не найдено: {path}");
+        var files = Directory.EnumerateFiles(path).Where(IsSolution).ToArray();
+        return files.Length switch
+        {
+            1 => files[0],
+            0 => throw new ArgumentException($"В папке {path} нет .sln или .slnx."),
+            _ => throw new ArgumentException("В папке несколько решений. Укажите путь к нужному файлу.")
+        };
+    }
+
     internal static string[] Projects(string solution)
     {
         var directory = Path.GetDirectoryName(solution)!;

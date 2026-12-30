@@ -1,13 +1,7 @@
 using System.Diagnostics;
 using System.Text;
-using TfmAudit.NuGet;
 
 namespace NuGetTrace;
-
-internal sealed record MergeRequestOptions(string? Milestone, string? Label)
-{
-    internal const string Description = "+semver: hotfix";
-}
 
 internal static class Repository
 {
@@ -34,14 +28,8 @@ internal static class Repository
             throw new ArgumentException($"Недопустимое имя новой ветки «{branch}».");
     }
 
-    internal static bool Pin(string path, string package, NuGetVersion goal, string branch, bool dryRun,
-        MergeRequestOptions? mr)
+    internal static bool CheckBranch(string path, string branch)
     {
-        CheckRoot(path);
-        FindProps(path, "HEAD");
-        var plan = Plan(path, package, goal);
-        if (plan == null) return false;
-        var (revision, file, versions) = plan.Value;
         var onMaster = Git(path, "branch", "--show-current").Trim() == "master";
         if (onMaster && Git(path, "--no-optional-locks", "status", "--porcelain").Length != 0)
             throw new InvalidOperationException("В master есть незакоммиченные изменения. Сохраните их перед запуском.");
@@ -49,55 +37,18 @@ internal static class Repository
         if (Git(path, "branch", "--list", branch).Length != 0 ||
             Git(path, "ls-remote", "--heads", "origin", reference).Length != 0)
             throw new InvalidOperationException($"Ветка {branch} уже существует локально или в origin.");
+        return onMaster;
+    }
 
-        Console.WriteLine($"План для {path}: {package} {string.Join(", ", versions)} → {goal}, {file}, ветка {branch}.");
-        if (mr != null)
-            Console.WriteLine($"MR {branch} → master, снять всех исполнителей (/unassign), описание «{MergeRequestOptions.Description}»" +
-                (mr.Milestone == null ? "" : $", milestone «{mr.Milestone}»") +
-                (mr.Label == null ? "" : $", метка «{mr.Label}»") + ".");
-        if (dryRun) return true;
-
+    internal static void PrepareMaster(string path, string revision, bool onMaster)
+    {
         var hasMaster = FetchMaster(path);
         if (Git(path, "rev-parse", RemoteMaster).Trim() != revision)
             throw new InvalidOperationException("Во время проверки изменился origin/master. Повторите запуск.");
         SwitchToMaster(path, hasMaster, !onMaster);
-        var fullPath = Path.Combine(path, file);
-        if (File.GetAttributes(fullPath).HasFlag(FileAttributes.ReparsePoint))
-            throw new InvalidOperationException($"Файл {file} является ссылкой.");
-        using var reader = new StreamReader(fullPath, new UTF8Encoding(false, true));
-        var edited = PackagePin.Edit(reader.ReadToEnd(), package, goal)
-            ?? throw new InvalidOperationException("После обновления версия уже не требует повышения.");
-        var encoding = reader.CurrentEncoding;
-        reader.Close();
-
-        Git(path, "switch", "-c", branch);
-        Git(path, "push", "--set-upstream", "origin", $"{reference}:{reference}");
-        Console.WriteLine($"Ветка {branch} опубликована в origin.");
-        File.WriteAllText(fullPath, edited, encoding);
-        var message = $"[{branch}] повышена версия {package} до {goal.Original} для устранения уязвимостей";
-        Git(path, "commit", "-m", message, "--only", "--", file);
-        if (mr == null)
-            Git(path, "push", "origin", $"{reference}:{reference}");
-        else
-        {
-            var push = new List<string>
-            {
-                "push", "--push-option=merge_request.create", "--push-option=merge_request.target=master",
-                // GitLab преобразует литерал \n в перевод строки перед обработкой быстрой команды.
-                $"--push-option=merge_request.description={MergeRequestOptions.Description}\\n/unassign"
-            };
-            if (mr.Milestone != null) push.Add($"--push-option=merge_request.milestone={mr.Milestone}");
-            if (mr.Label != null) push.Add($"--push-option=merge_request.label={mr.Label}");
-            push.Add("origin");
-            push.Add($"{reference}:{reference}");
-            Git(path, push.ToArray());
-            Console.WriteLine($"Запрос на создание MR для {branch} отправлен в GitLab.");
-        }
-        Console.WriteLine($"Опубликован коммит {Git(path, "rev-parse", "--short", "HEAD").Trim()} — {message}");
-        return true;
     }
 
-    private static (string Revision, string File, string[] Versions)? Plan(string path, string package, NuGetVersion goal)
+    internal static T WithMasterSnapshot<T>(string path, Func<string, string, T> inspect)
     {
         var origin = Git(path, "remote", "get-url", "origin").TrimEnd('\r', '\n');
         if (!origin.Contains(':') && !Path.IsPathRooted(origin)) origin = Path.GetFullPath(origin, path);
@@ -113,22 +64,7 @@ internal static class Repository
             Git(temp, "fetch", "--no-tags", "--", origin, "refs/heads/master");
             Git(temp, "checkout", "--detach", "FETCH_HEAD");
             var revision = Git(temp, "rev-parse", "HEAD").Trim();
-            var file = FindProps(temp, "HEAD");
-            var props = Path.Combine(temp, file);
-            if (File.GetAttributes(props).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidOperationException($"Файл {file} является ссылкой.");
-            var versions = SolutionFiles.BelowTarget(temp, props, package, goal);
-            if (versions.Length == 0)
-            {
-                Console.WriteLine($"Пропущен {path}: нет версий {package} ниже {goal}.");
-                return null;
-            }
-            if (PackagePin.Edit(File.ReadAllText(props), package, goal) == null)
-                throw new InvalidOperationException($"В CPM уже задана версия не ниже {goal}, но восстановлена более ранняя версия {package}. Проверьте переопределения.");
-            var master = Git(path, "branch", "--list", "--format=%(objectname)", "master").Trim();
-            if (master.Length > 0 && Git(temp, "rev-list", "--max-count=1", master, "--not", revision).Length > 0)
-                throw new InvalidOperationException("В master есть локальные коммиты, отсутствующие в origin/master.");
-            return (revision, file, versions);
+            return inspect(temp, revision);
         }
         finally
         {
@@ -142,7 +78,15 @@ internal static class Repository
         }
     }
 
-    private static string FindProps(string path, string revision)
+    internal static bool CheckMasterHistory(string path, string snapshot, string revision)
+    {
+        var master = Git(path, "branch", "--list", "--format=%(objectname)", "master").Trim();
+        if (master.Length > 0 && Git(snapshot, "rev-list", "--max-count=1", master, "--not", revision).Length > 0)
+            throw new InvalidOperationException("В master есть локальные коммиты, отсутствующие в origin/master.");
+        return master.Length > 0;
+    }
+
+    internal static string FindProps(string path, string revision)
     {
         var files = Git(path, "ls-tree", "-r", "-z", "--name-only", revision)
             .Split('\0', StringSplitOptions.RemoveEmptyEntries);
@@ -175,7 +119,7 @@ internal static class Repository
         SwitchToMaster(path, FetchMaster(path), true);
     }
 
-    private static void CheckRoot(string path)
+    internal static void CheckRoot(string path)
     {
         var top = Git(path, "rev-parse", "--show-toplevel").TrimEnd('\r', '\n');
         if (!TraceGraph.Paths.Equals(Path.GetFullPath(top), path))
@@ -185,10 +129,7 @@ internal static class Repository
     private static bool FetchMaster(string path)
     {
         Git(path, "fetch", "--no-tags", "origin", "+refs/heads/master:" + RemoteMaster);
-        var master = Git(path, "branch", "--list", "--format=%(refname)", "master").Trim();
-        if (master.Length > 0 && Git(path, "rev-list", "--max-count=1", master, "--not", RemoteMaster).Length > 0)
-            throw new InvalidOperationException("В master есть локальные коммиты, отсутствующие в origin/master.");
-        return master.Length > 0;
+        return CheckMasterHistory(path, path, RemoteMaster);
     }
 
     private static void SwitchToMaster(string path, bool hasMaster, bool discard)
@@ -213,7 +154,7 @@ internal static class Repository
             .Split('\0', StringSplitOptions.RemoveEmptyEntries)
             .Select(file => Path.Combine(path, file));
 
-    private static string Git(string path, params string[] arguments)
+    internal static string Git(string path, params string[] arguments)
     {
         var start = new ProcessStartInfo("git")
         {
