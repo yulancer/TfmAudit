@@ -45,7 +45,7 @@ dotnet $tool Example.Core $clone --pin --target-version 2.3.4
 if ($LASTEXITCODE -ne 1 -or !(Test-Path "$clone/trash")) { throw 'Очистка без CPM.' }
 
 $cpm = '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally><CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled></PropertyGroup><ItemGroup><PackageVersion Include="Example.Parent" Version="1.0.0" /></ItemGroup></Project>'
-$cpm |
+$cpm.Replace('</ItemGroup>', '<PackageVersion Include="Example.Core" Version="1.0.0" /></ItemGroup>') |
     Set-Content "$source/$file"
 Invoke-TestGit -C $source add .
 Invoke-TestGit -C $source commit -m 'Включить CPM'
@@ -67,9 +67,13 @@ if ($history.Count -ne 2 -or $history[1] -ne $master -or
 if ((Invoke-TestGit -C $source log -1 --format=%s $branch) -cne
     "[$branch] повышена версия Example.Core до 2.3.4 для устранения уязвимостей") { throw 'Неверное сообщение коммита.' }
 $xml = (Invoke-TestGit -C $source show "${branch}:$file") -join "`n"
-$entry = ([xml]$xml).SelectSingleNode('//PackageVersion[@Include="Example.Core"]')
-if (!$xml.Contains('<!-- pinned versions to fix vulnerabilities -->') -or
-    $entry.Include -cne 'Example.Core' -or $entry.Version -ne '2.3.4') { throw 'Ошибка в файле CPM.' }
+$props = [xml]$xml
+$pinned = $props.SelectSingleNode('/Project/comment()[normalize-space(.)="pinned versions to fix vulnerabilities"]/following-sibling::*[1][self::ItemGroup]')
+if (!$pinned -or $props.SelectNodes('//PackageVersion[@Include="Example.Core"]').Count -ne 1 -or
+    !$pinned.SelectSingleNode('PackageVersion[@Include="Example.Core" and @Version="2.3.4"]') -or
+    !$props.SelectSingleNode('/Project/ItemGroup[1]/PackageVersion[@Include="Example.Parent" and @Version="1.0.0"]')) {
+    throw 'Пакет не перенесён в новую секцию или изменена соседняя запись.'
+}
 'сохранить' | Set-Content "$clone/trash"
 dotnet $tool Example.Core $clone --pin --target-version 2.3.4
 if ($LASTEXITCODE -ne 1 -or !(Test-Path "$clone/trash")) { throw 'Повторный запуск затронул рабочие файлы.' }
@@ -77,7 +81,7 @@ if ($LASTEXITCODE -ne 1 -or !(Test-Path "$clone/trash")) { throw 'Повторн
 # Независимая пара репозиториев для запуска из master с существующей записью.
 $second = "$work/second"
 Invoke-TestGit clone --single-branch -b master $source $second
-$cpm.Replace('</Project>', '<!-- pinned versions to fix vulnerabilities --><ItemGroup><PackageVersion Include="Newtonsoft.Json" Version="13.0.2" /></ItemGroup></Project>') |
+$cpm.Replace('</Project>', '<ItemGroup><PackageVersion Include="newtonsoft.json" Version="13.0.2" /></ItemGroup><!-- pinned versions to fix vulnerabilities --><ItemGroup><PackageVersion Include="Zeta" Version="1.0.0" /><PackageVersion Include="Newtonsoft.Json" Version="13.0.2" /><PackageVersion Include="alpha" Version="1.0.0" /></ItemGroup></Project>') |
     Set-Content "$second/$file"
 Invoke-TestGit -C $second commit -am 'Добавить версию пакета'
 $copy = "$work/master"
@@ -88,7 +92,7 @@ dotnet $tool Newtonsoft.Json $copy --pin --target-version 13.0.1
 if ($LASTEXITCODE -or (Invoke-TestGit -C $copy branch --show-current) -ne 'master') { throw 'Допущено понижение версии.' }
 dotnet $tool Newtonsoft.Json $copy --pin --target-version 13.0.4
 if ($LASTEXITCODE) { throw 'Ошибка повышения версии из master.' }
-$items = ([xml](Get-Content -Raw "$copy/$file")).SelectNodes('//PackageVersion[@Include="Newtonsoft.Json"]')
+$items = @(([xml](Get-Content -Raw "$copy/$file")).SelectNodes('//PackageVersion') | Where-Object Include -eq 'Newtonsoft.Json')
 if ($items.Count -ne 1 -or $items[0].Version -ne '13.0.4') { throw 'Неверное обновление записи.' }
 $root = "$work/группа"
 $custom = 'fix/TEST-123'
@@ -138,9 +142,11 @@ if ($result.SelectNodes('//comment()').Count -ne 1 -or
     $result.SelectNodes('//ItemGroup[PackageVersion[@Include="Newtonsoft.Json"]]/PackageVersion[@Include="Example.Core"]').Count -ne 1) {
     throw 'Второй пакет не добавлен в существующую секцию.'
 }
+if (($result.SelectNodes('//ItemGroup[PackageVersion[@Include="Example.Core"]]/PackageVersion').Include -join ',') -cne
+    'alpha,Example.Core,Newtonsoft.Json,Zeta') { throw 'Неверный порядок закреплённых пакетов.' }
 foreach ($repo in @($source, $second)) {
     $expected = @('0', '5', 'merge_request.create', 'merge_request.target=master',
-        'merge_request.description=+semver: hotfix', 'merge_request.milestone=Release_2027.02.21',
+        'merge_request.description=+semver: hotfix\n/unassign', 'merge_request.milestone=Release_2027.02.21',
         'merge_request.label=alpha team')
     if (((Get-Content "$repo/.git/options.log") -join '|') -cne ($expected -join '|')) {
         throw "Неверные параметры создания MR в $repo."

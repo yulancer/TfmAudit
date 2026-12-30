@@ -52,7 +52,7 @@ internal static class Repository
 
         Console.WriteLine($"План для {path}: {package} {string.Join(", ", versions)} → {goal}, {file}, ветка {branch}.");
         if (mr != null)
-            Console.WriteLine($"MR {branch} → master, описание «{MergeRequestOptions.Description}»" +
+            Console.WriteLine($"MR {branch} → master, снять всех исполнителей (/unassign), описание «{MergeRequestOptions.Description}»" +
                 (mr.Milestone == null ? "" : $", milestone «{mr.Milestone}»") +
                 (mr.Label == null ? "" : $", метка «{mr.Label}»") + ".");
         if (dryRun) return true;
@@ -83,7 +83,8 @@ internal static class Repository
             var push = new List<string>
             {
                 "push", "--push-option=merge_request.create", "--push-option=merge_request.target=master",
-                $"--push-option=merge_request.description={MergeRequestOptions.Description}"
+                // GitLab преобразует литерал \n в перевод строки перед обработкой быстрой команды.
+                $"--push-option=merge_request.description={MergeRequestOptions.Description}\\n/unassign"
             };
             if (mr.Milestone != null) push.Add($"--push-option=merge_request.milestone={mr.Milestone}");
             if (mr.Label != null) push.Add($"--push-option=merge_request.label={mr.Label}");
